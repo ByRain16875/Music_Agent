@@ -29,6 +29,18 @@ button { border: 0; cursor: pointer; color: inherit; }
 .ai-button, .secondary-button { display: inline-flex; align-items: center; gap: 8px; padding: 9px 13px; border: 1px solid #353b45; border-radius: 6px; background: #171a20; font-size: 11px; color: #d7dbe1; }
 .ai-button:hover, .secondary-button:hover { border-color: #e8f27c; color: #e8f27c; }
 .content-scroll { max-width: 1220px; margin: 0 auto; padding: 44px; }
+.status-banner { margin-bottom: 18px; padding: 10px 12px; border: 1px solid #4b4330; background: #211e16; color: #d8bd77; font-size: 11px; }
+.empty-state { padding: 28px 12px; color: #858c98; font-size: 12px; }
+.page-shell { min-height: calc(100vh - 170px); padding-top: 18px; }
+.page-title { margin: 12px 0 8px; font-size: 42px; letter-spacing: -.03em; }
+.page-description { color: #8f96a2; font-size: 13px; line-height: 1.7; margin-bottom: 34px; }
+.page-content { max-width: 900px; }
+.library-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.playlist-grid { display: grid; grid-template-columns: repeat(3, minmax(150px, 1fr)); gap: 14px; }
+.playlist-create, .playlist-card { min-height: 150px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 8px; padding: 18px; border: 1px solid #2e343d; border-radius: 7px; background: #171a20; text-align: left; }
+.playlist-create { color: #e8f27c; }.playlist-create strong, .playlist-card strong { color: #e6e8eb; font-size: 13px; }.playlist-create small, .playlist-card small { color: #777f8b; font-size: 11px; }.playlist-card:hover, .playlist-create:hover { border-color: #e8f27c; }
+.playlist-art { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 6px; color: #171a1f; background: #e8f27c; }
+.settings-list { max-width: 600px; border-top: 1px solid #2e343d; }.settings-list label { min-height: 58px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #2e343d; color: #c8cdd4; font-size: 13px; }.settings-list select { min-width: 130px; padding: 7px 9px; border: 1px solid #353b45; border-radius: 5px; color: #d7dbe1; background: #171a20; }.settings-list input { width: 17px; height: 17px; accent-color: #e8f27c; }
 .hero { min-height: 280px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #272b33; padding-bottom: 40px; }
 .hero-copy { max-width: 570px; }
 h1, h2, h3, p { margin: 0; }
