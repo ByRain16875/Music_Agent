@@ -10,6 +10,15 @@ pip install -e .
 uvicorn app.main:app --reload --port 8000
 ```
 
+You can also complete the environment setup with `uv`, here is the `cmd` example:
+
+```cmd
+cd api
+uv sync
+.venv/Scripts/activate.bat
+uv run uvicorn app.main:app --reload --port 8000
+```
+
 The API is intentionally backed by an in-memory repository in this scaffold, so it works without PostgreSQL or Redis. The resource boundaries are ready to replace with database repositories.
 
 Core resources:
@@ -25,3 +34,7 @@ Core resources:
 - `GET /api/account/export`, `DELETE /api/account/data`
 
 Interactive OpenAPI documentation is available at `/docs` when the server is running.
+
+```
+
+```
