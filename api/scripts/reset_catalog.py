@@ -1,0 +1,70 @@
+"""Preview or permanently reset only the local Music Agent catalog and JSON exports."""
+import argparse
+import os
+from pathlib import Path
+
+import psycopg
+from dotenv import dotenv_values
+from psycopg import sql
+
+ROOT = Path(__file__).resolve().parents[2]
+EXPORTS = ROOT / "api" / "exports"
+TABLES = (
+    "artist_aliases", "artists", "media", "recording_artists", "recording_isrcs",
+    "recording_tags", "recordings", "release_artists", "release_groups", "release_tracks",
+    "releases", "source_matches", "source_tracks",
+)
+
+
+def exports():
+    if not EXPORTS.exists():
+        return []
+    if EXPORTS.resolve() != EXPORTS or not EXPORTS.is_dir():
+        raise SystemExit("导出目录指向其他位置，已取消")
+    files = []
+    for entry in EXPORTS.rglob("*"):
+        if entry.is_symlink() or entry.is_junction() or not entry.resolve().is_relative_to(EXPORTS):
+            raise SystemExit("导出目录内存在链接或目录联接，已取消")
+        if entry.is_file() and entry.suffix.lower() == ".json":
+            files.append(entry)
+    return files
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apply", action="store_true", help="永久清空本地曲库及导出 JSON")
+    args = parser.parse_args()
+    files = exports()
+    print(f"{EXPORTS}  共 {len(files)} 个 JSON，{sum(p.stat().st_size for p in files)} 字节")
+    url = os.getenv("DATABASE_URL") or dotenv_values(ROOT / ".env").get("DATABASE_URL")
+    if not url:
+        raise SystemExit("未配置 DATABASE_URL")
+    params = psycopg.conninfo.conninfo_to_dict(url)
+    if (params.get("host") not in {"localhost", "127.0.0.1", "::1"}
+            or params.get("dbname") != "music_agent" or params.get("port", "5432") != "5432"
+            or params.get("hostaddr") or params.get("service")):
+        raise SystemExit("仅允许本机 5432 端口的 music_agent 数据库")
+    with psycopg.connect(url, connect_timeout=5) as db:
+        if db.info.hostaddr not in {"127.0.0.1", "::1"} or db.info.port != 5432 or db.info.dbname != "music_agent":
+            raise SystemExit("实际连接目标不符，已取消")
+        print(f"{db.info.host}:{db.info.port}/{db.info.dbname}  catalog 业务表 {len(TABLES)} 张")
+        db.execute("SET LOCAL lock_timeout = '5s'")
+        db.execute("SELECT pg_advisory_xact_lock(hashtext('music_agent.catalog'))")
+        tables = [sql.Identifier("catalog", name) for name in TABLES]
+        for name, table in zip(TABLES, tables):
+            count = db.execute(sql.SQL("SELECT count(*) FROM {}").format(table)).fetchone()[0]
+            print(name, count)
+        if not args.apply:
+            print("仅预览，未删除数据")
+            return
+        db.execute(sql.SQL("TRUNCATE TABLE {} RESTART IDENTITY RESTRICT").format(sql.SQL(", ").join(tables)))
+    print("数据库已清空，正在删除导出 JSON")
+    for file in files:
+        if file.resolve() != file or file.is_symlink():
+            raise SystemExit(f"路径已变化，终止文件清理 {file}")
+        file.unlink()
+    print(f"已删除 {len(files)} 个 JSON，剩余 {len(exports())} 个")
+
+
+if __name__ == "__main__":
+    main()

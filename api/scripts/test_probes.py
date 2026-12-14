@@ -185,3 +185,21 @@ def test_premature_stop_is_not_completion(netease):
 def test_login_network_failure_does_not_trigger_qr():
     with pytest.raises(RuntimeError, match="网络异常"):
         ncm.logged_in(lambda *args: ncm.check_error("ENOTFOUND", "检查登录", True))
+
+
+
+def test_transient_transport_errors_retry(clock, monkeypatch):
+    get = Mock(side_effect=[httpx.ReadTimeout("slow"), httpx.ConnectError("reset"),
+                            response(502), response()])
+    monkeypatch.setattr(mb.httpx, "get", get)
+    assert mb.search("Coldplay", "", 1)["recordings"]
+    assert clock == [5, 10, 20]
+
+
+def test_timeout_exhausted_keeps_cooldown(clock, monkeypatch):
+    get = Mock(side_effect=[httpx.ConnectTimeout("timeout"), response()])
+    monkeypatch.setattr(mb.httpx, "get", get)
+    with pytest.raises(httpx.ConnectTimeout):
+        mb.search("Coldplay", "", 1, retries=0)
+    mb.search("Coldplay", "", 1)
+    assert clock == [5]

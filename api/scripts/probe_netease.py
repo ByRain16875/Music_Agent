@@ -24,9 +24,9 @@ import time
 from dotenv import dotenv_values
 
 if __package__:
-    from .probe_export import export_json
+    from .probe_export import album_cover, export_json, public_entity
 else:
-    from probe_export import export_json
+    from probe_export import album_cover, export_json, public_entity
 
 HERE = Path(__file__).resolve().parent
 ENV_FILE = HERE.parents[1] / ".env"
@@ -87,7 +87,12 @@ def player_path(values: dict) -> str:
 
 def profile_dir(app_id: str) -> Path:
     """Keep the CLI's device and refresh token together, outside the repository."""
-    if os.name == "nt":
+    override = os.getenv("NCM_PROFILE_ROOT") or dotenv_values(ENV_FILE).get("NCM_PROFILE_ROOT")
+    if override:
+        base = Path(override).expanduser()
+        if not base.is_absolute():
+            raise RuntimeError("NCM_PROFILE_ROOT 请使用本机用户私有目录的绝对路径")
+    elif os.name == "nt":
         base = Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
     else:
         base = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local" / "state")
@@ -129,11 +134,6 @@ def response_json(output: str, stage: str):
     check_error(output, stage)
 
 
-def entity(item: dict) -> dict:
-    # Only catalog fields belong in a snapshot, never credentials or playback URLs.
-    return {k: item[k] for k in ("name", "id", "originalId", "encryptedId") if k in item}
-
-
 def songs_from(data) -> list[dict]:
     """Walk result envelopes, but never treat nested artist IDs as song IDs."""
     if data == []:
@@ -147,8 +147,12 @@ def songs_from(data) -> list[dict]:
             stack.extend(reversed(item))
         elif isinstance(item, dict):
             if "originalId" in item and ("name" in item or "songName" in item):
-                artists = [entity(a) for a in item.get("artists") or [] if isinstance(a, dict)]
-                album = item.get("album")
+                artists = [public_entity(a) for a in item.get("artists") or [] if isinstance(a, dict)]
+                album = item.get("album") if isinstance(item.get("album"), dict) else {}
+                cover = album_cover(album) or album_cover(item)
+                album = public_entity(album)
+                if cover:
+                    album["cover_url"] = cover
                 songs.append({
                     "title": item.get("name") or item.get("songName"),
                     "originalId": str(item["originalId"]),
@@ -157,7 +161,7 @@ def songs_from(data) -> list[dict]:
                     "duration_ms": item.get("duration"),
                     "artists": [a.get("name") for a in artists],
                     "artist_credits": artists,
-                    "album": entity(album) if isinstance(album, dict) else None,
+                    "album": album or None,
                     "isrc": item.get("isrc"),
                 })
             else:
@@ -217,14 +221,14 @@ def wait_for_track(run, song: dict) -> None:
             raise RuntimeError("等待播放结束超时，未发送停止命令。可使用 --stop 手动停止。")
 
 
-def probe(args) -> int:
+def client(*, playback=False):
     values = dotenv_values(ENV_FILE, encoding="utf-8-sig", interpolate=False)
     config = credentials(values)
     entry = cli_path()
     directory = profile_dir(config["appId"])
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     env = os.environ.copy()
-    if args.play or args.stop:
+    if playback:
         env["PATH"] = player_path(values)
     for name in ("NCM_APP_ID", "NCM_PRIVATE_KEY"):
         env.pop(name, None)
@@ -252,6 +256,11 @@ def probe(args) -> int:
         for key, value in config.items():
             run("配置", key, value=value)
         marker.write_text(fingerprint, encoding="ascii")
+    return run
+
+
+def probe(args) -> int:
+    run = client(playback=args.play or args.stop)
     if args.logout:
         run("退出登录", "logout")
         print("已退出此脚本使用的网易云账号。", file=sys.stderr)
@@ -333,6 +342,8 @@ def main() -> int:
         sys.exit("网易云 CLI 超时，请检查网络连接或重新扫码")
     except RuntimeError as exc:
         sys.exit(str(exc))
+    except PermissionError:
+        sys.exit("无法访问网易云登录目录，请在完成授权的 Windows 用户终端下运行")
     except (OSError, ValueError, KeyError, TypeError):
         sys.exit("网易云测试失败，请检查 .env 编码、CLI 安装和返回格式")
 

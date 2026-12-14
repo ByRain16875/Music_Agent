@@ -1,21 +1,15 @@
-# scripts 目录使用说明
+# 数据源探测脚本
 
-本目录存放**开发期使用的 API 探针脚本**与**离线回归测试**，用于在不启动后端服务的情况下，单独验证 MusicBrainz 与网易云音乐两个外部数据源是否可用、返回格式是否稳定。
+先用探测脚本确认两个平台能返回数据。批量抓取、入库和封面缓存见[曲库操作手册](../../docs/CATALOG_IMPORT.md)。在项目根目录的 Windows CMD 运行以下命令。
 
-所有脚本都不会触碰生产数据库，导出的快照统一写入 `api/exports/`（可被覆盖）。
-
----
+```cmd
+uv sync --project api
+call api\.venv\Scripts\activate.bat
+python api\scripts\probe_musicbrainz.py --artist "M83" --title "Midnight City"
+python api\scripts\probe_netease.py --check-login
+```
 
 ## 环境准备
-
-### Python 依赖
-
-在 `api/` 目录下安装开发依赖（至少包含 `httpx`、`python-dotenv`、`pytest`）：
-
-```bash
-cd api
-pip install -e ".[dev]"     # 或按项目既有方式安装
-```
 
 ### Node.js（仅网易云探针需要）
 
@@ -24,7 +18,7 @@ pip install -e ".[dev]"     # 或按项目既有方式安装
 - **Node.js 18 或更新版本**（脚本会检查 `node` 是否在 PATH 中）
 - 官方 CLI（从**项目根目录**执行）：
 
-```bash
+```cmd
 npm install --prefix api/scripts --no-save --package-lock=false @music163/ncm-cli@0.1.7
 ```
 
@@ -77,7 +71,7 @@ NCM_PRIVATE_KEY=你的私钥（PEM 内容）
 
 **运行位置**：`api/`
 
-```bash
+```cmd
 cd api
 python scripts/probe_musicbrainz.py --title "Midnight City" --artist M83
 python scripts/probe_musicbrainz.py --title "晴天" --raw
@@ -93,12 +87,12 @@ python scripts/probe_musicbrainz.py --title "晴天" --raw
 | `--raw`      | 关闭              | 终端也输出完整响应；**JSON 快照始终包含完整响应** |
 | `--output`   | 自动命名          | 指定新的 JSON 路径，若已存在会报错                |
 | `--interval` | `3`               | 两次请求最小间隔（秒），1–60                      |
-| `--retries`  | `3`               | 429/503 最大重试次数，0–5                         |
+| `--retries`  | `3`               | 临时网络和服务错误最大重试次数，0–5                         |
 
 **特性**：
 
 - 使用本地 SQLite 文件 `api/exports/.musicbrainz.sqlite3` 做**跨进程限速**，多个 shell 同时跑也遵守同一节奏
-- 遇到 429/503 时按 `Retry-After` 与指数退避重试（5s、10s、20s…），并让下一次请求也等待
+- 遇到 429、500、502、503、504 以及临时网络错误时按 `Retry-After` 与指数退避重试（5s、10s、20s…），并让下一次请求也等待
 - 若服务端要求的等待超过 60 秒，直接报错而不是干等
 - User-Agent 中已包含联系邮箱，**请按 MusicBrainz 规范保留可联系信息**；如需替换，改 `USER_AGENT` 常量即可
 
@@ -114,7 +108,7 @@ python scripts/probe_musicbrainz.py --title "晴天" --raw
 
 **运行位置**：**项目根目录**
 
-```bash
+```cmd
 python api/scripts/probe_netease.py --keyword "深海 刘森"
 python api/scripts/probe_netease.py --keyword "深海 刘森" --play 1
 python api/scripts/probe_netease.py --keyword "深海 刘森" --play 1 --seconds 8
@@ -164,7 +158,7 @@ python api/scripts/probe_netease.py --stop
 
 **运行位置**：`api/`（与源码同级更方便让 pytest 找到模块）
 
-```bash
+```cmd
 cd api
 pytest scripts/test_probes.py -q
 ```

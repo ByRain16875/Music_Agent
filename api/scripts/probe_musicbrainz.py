@@ -55,31 +55,49 @@ def request(params: dict, interval: float, retries: int) -> httpx.Response:
                 if wait > 0:
                     print(f"MusicBrainz 等待 {wait:.1f} 秒后请求…", file=sys.stderr)
                     time.sleep(wait)
+                failure = None
                 try:
                     response = httpx.get(
-                        URL, params=params, timeout=15,
+                        URL, params=params, timeout=httpx.Timeout(30, connect=10),
                         headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
                     )
-                except httpx.RequestError:
-                    # Commit the cooldown before propagating a connection error.
-                    db.execute("REPLACE INTO throttle VALUES (1, ?)", (time.time() + interval,))
-                    db.commit()
-                    raise
-                limited = response.status_code in (429, 503)
-                delay = interval
-                if limited:
-                    delay = max(interval, 5 * 2**attempt, retry_after(response.headers.get("Retry-After", "")))
+                except httpx.RequestError as exc:
+                    failure = exc
+                    transient = isinstance(exc, (httpx.TimeoutException, httpx.NetworkError,
+                                                  httpx.RemoteProtocolError))
+                    reason = type(exc).__name__
+                    server_wait = 0
+                else:
+                    transient = response.status_code in (429, 500, 502, 503, 504)
+                    reason = f"HTTP {response.status_code}"
+                    server_wait = retry_after(response.headers.get("Retry-After", ""))
+                    if transient and server_wait:
+                        reason += f" (Retry-After {server_wait:.0f}s)"
+                delay = max(interval, server_wait, min(60, 5 * 2**attempt)) if transient else interval
                 db.execute("REPLACE INTO throttle VALUES (1, ?)", (time.time() + delay,))
-            if not limited or attempt == retries or delay > 60:
+            if not transient or attempt == retries or delay > 60:
+                if transient:
+                    print(f"MusicBrainz {reason}，请至少等待 {delay:.0f} 秒再试", file=sys.stderr)
+                if failure is not None:
+                    raise failure
                 return response
-            print(f"MusicBrainz HTTP {response.status_code}，准备第 {attempt + 1}/{retries} 次重试", file=sys.stderr)
+            print(f"MusicBrainz {reason}，准备第 {attempt + 1}/{retries} 次重试", file=sys.stderr)
 
 
-def search(title: str, artist: str, limit: int, interval: float = 3, retries: int = 3) -> dict:
-    query = f"recording:{phrase(title)}"
+def expression(title, artist):
+    query = f"recording:{phrase(title)}" if title else ""
     if artist:
-        query += f" AND artist:{phrase(artist)}"
-    response = request({"query": query, "fmt": "json", "limit": limit}, interval, retries)
+        query += (" AND " if title else "") + f"artist:{phrase(artist)}"
+    return query
+
+
+def search(title: str, artist: str, limit: int, interval: float = 3, retries: int = 3, offset: int = 0) -> dict:
+    query = expression(title, artist)
+    return search_query(query, limit, offset, interval, retries)
+
+
+def search_query(query, limit, offset, interval, retries=3):
+    response = request({"query": query, "fmt": "json", "limit": limit, "offset": offset}, interval, retries)
     response.raise_for_status()
     data = response.json()
     if not isinstance(data, dict) or not isinstance(data.get("recordings"), list):
@@ -115,7 +133,7 @@ def main() -> int:
     parser.add_argument("--raw", action="store_true", help="终端显示完整响应，JSON 文件始终包含完整响应")
     parser.add_argument("--output", type=Path, help="指定新 JSON 文件路径，默认在 api/exports 自动命名")
     parser.add_argument("--interval", type=float, default=3, help="两次请求间隔秒数，默认 3")
-    parser.add_argument("--retries", type=int, default=3, help="429/503 最大重试次数，默认 3")
+    parser.add_argument("--retries", type=int, default=3, help="临时错误最大重试次数，默认 3")
     args = parser.parse_args()
     if not args.title or not 1 <= args.limit <= 100:
         parser.error("歌名不能为空，limit 取 1–100")

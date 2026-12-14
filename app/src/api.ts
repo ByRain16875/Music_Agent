@@ -6,7 +6,13 @@ export type Track = {
   artist: string
   album: string
   duration: string
-  mood: Mood
+  mood: Mood | null
+  duration_ms: number | null
+  playable: boolean
+  availability: 'playable' | 'pending' | 'candidate' | 'unavailable' | 'unmatched'
+  provider: string
+  cover_url: string | null
+  cover_fallback: string | null
   color: string
   liked?: boolean
 }
@@ -16,7 +22,9 @@ export type Comment = { id: string; track_id: string; author: string; content: s
 export type Profile = { id: string; display_name: string; bio: string; avatar_url?: string | null }
 export type Settings = { quality: 'standard' | 'high' | 'lossless'; theme: 'dark' | 'light' | 'system'; cache_directory: string; autoplay: boolean; crossfade_seconds: number }
 
-const API_BASE = (import.meta.env.VITE_API_URL ?? 'http://localhost:8000').replace(/\/$/, '')
+const API_BASE = (import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, '')
+
+export const coverUrl = (path: string) => path.startsWith('/api/covers/') ? API_BASE + path : path
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, { headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) }, ...init })
@@ -27,7 +35,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const musicApi = {
   home: () => request<{ recommendations: Track[]; recent: Track[] }>(`/api/home`),
-  search: (query: string) => request<Track[]>(`/api/search?q=${encodeURIComponent(query)}`),
+  search: (query: string, offset = 0, playableOnly = true) => request<Track[]>(`/api/search?q=${encodeURIComponent(query)}&offset=${offset}&limit=50&playable_only=${playableOnly}`),
+  control: (track_id: string, action: 'play' | 'pause' | 'resume' | 'stop' | 'state' | 'seek', position?: number) =>
+    request<{ status: string; position: number }>('/api/playback/control', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Music-Desktop': '1' },
+      body: JSON.stringify({ track_id, action, position }),
+    }),
   like: (trackId: string, liked: boolean) => request<Track>(`/api/library/likes/${trackId}`, { method: liked ? 'POST' : 'DELETE' }),
   likes: () => request<Track[]>(`/api/library/likes`),
   recent: () => request<Track[]>(`/api/library/recent`),

@@ -1,12 +1,24 @@
 # 声线 Music Agent｜核心音乐数据来源与接入决策
 
+这份调研供开发者选择元数据、播放和授权渠道。当前应用使用 MusicBrainz 元数据、可选的 ListenBrainz 听众统计、Cover Art Archive 封面和网易云 CLI 播放。下面的 Windows CMD 命令用于单独验证这两条主要数据渠道，批量操作见[采集与导入](CATALOG_IMPORT.md)。
+
+```cmd
+cd /d D:\Pro\Music_Agent
+call api\.venv\Scripts\activate.bat
+python api\scripts\probe_musicbrainz.py --artist "M83" --title "Midnight City"
+python api\scripts\probe_netease.py --check-login
+python api\scripts\probe_netease.py --keyword "Midnight City M83"
+```
+
+## 原始调研范围
+
 调研日期 2026-12-12 · 面向中国大陆用户、Windows Electron 桌面端 · 先做个人开发验证，同时保留对外发布路径。金额按各站点公开币种列示，未计税费、汇率、存储、流量和通用大模型费用。难度综合考虑凭证、数据清洗、播放技术与授权，低表示可直接用文件验证，中表示需密钥或适配，高表示涉及商务审批、受控播放或多项授权。
 
 **第一笔预算建议留给需要授权的中文内容。** 先用可核验授权的音频和原创歌词做出完全可控的小曲库，外接一个中文平台做发现与播控。若产品必须在自己的窗口内任意点播华语热门歌曲并下载，第一周就要询价和索取样本。公开资料未显示有一家自助服务能同时满足项目的全部要求。
 
-## 1. 当前缺口和数据分工
+## 1. 调研时的缺口和数据分工
 
-本次对照了 [项目说明](../AGENTS.md)、[开发计划](../DEVELOPMENT_PLAN.md)、[后端](../api/app/main.py)、[前端类型](../app/src/api.ts) 与 [播放栏](../app/src/App.tsx)。两端各有相同的四条样例。后端把最近播放当作推荐，歌词筛选实际匹配歌名，本地和下载列表为空。前端切换播放状态并发事件，进度写死为 1:24。接口里还没有实际的音频流和歌词内容。
+2026 年 12 月 12 日调研时对照了 [项目说明](../AGENTS.md)、[开发计划](../DEVELOPMENT_PLAN.md)、[后端](../api/app/main.py)、[前端类型](../app/src/api.ts) 与 [播放栏](../app/src/App.tsx)。两端各有相同的四条样例。后端把最近播放当作推荐，歌词筛选实际匹配歌名，本地和下载列表为空。前端切换播放状态并发事件，进度写死为 1:24。接口里还没有实际的音频流和歌词内容。
 
 | 目标 | 需要取得或产生的数据 | 首选路径及缺失时的处理 |
 |---|---|---|

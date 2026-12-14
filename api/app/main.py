@@ -4,10 +4,12 @@ from datetime import datetime, timezone
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from . import catalog, covers
+from .player import Command, player
 
 Mood = Literal["focus", "evening", "energy", "chill"]
 
@@ -18,7 +20,13 @@ class Track(BaseModel):
     artist: str
     album: str
     duration: str
-    mood: Mood
+    mood: Mood | None = None
+    cover_url: str | None = None
+    cover_fallback: str | None = None
+    provider: str
+    playable: bool
+    availability: str
+    duration_ms: int | None
     color: str = "#6c8cff"
     liked: bool = False
 
@@ -81,35 +89,42 @@ class HealthResponse(BaseModel):
     timestamp: datetime
 
 
-TRACKS: dict[str, Track] = {
-    "m83-midnight-city": Track(id="m83-midnight-city", title="Midnight City", artist="M83", album="Hurry Up, We're Dreaming", duration="4:03", mood="evening", color="#ff8a65"),
-    "radiohead-right-place": Track(id="radiohead-right-place", title="Everything In Its Right Place", artist="Radiohead", album="Kid A", duration="4:11", mood="focus", color="#6c8cff"),
-    "petit-biscuit-sunset": Track(id="petit-biscuit-sunset", title="Sunset Lover", artist="Petit Biscuit", album="Presence", duration="3:58", mood="evening", color="#f2bd5c"),
-    "the-xx-intro": Track(id="the-xx-intro", title="Intro", artist="The xx", album="xx", duration="2:07", mood="chill", color="#7bc7b1"),
-}
-RECENT_IDS = ["m83-midnight-city", "radiohead-right-place", "petit-biscuit-sunset"]
+RECENT_IDS: list[str] = []
 LIKED_IDS: set[str] = set()
-QUEUE_IDS = list(TRACKS)
+QUEUE_IDS: list[str] = []
 PLAYLISTS: dict[str, dict] = {}
-COMMENTS: dict[str, list[dict]] = {track_id: [] for track_id in TRACKS}
+COMMENTS: dict[str, list[dict]] = {}
 PLAYBACK_EVENTS: list[dict] = []
 PROFILE = {"id": "me", "display_name": "林默", "bio": "个人空间", "avatar_url": None}
 SETTINGS = {"quality": "high", "theme": "dark", "cache_directory": "", "autoplay": True, "crossfade_seconds": 3}
 
 
-def track_with_state(track: Track) -> Track:
-    return track.model_copy(update={"liked": track.id in LIKED_IDS})
+def fetch_tracks(**filters) -> list[Track]:
+    items = []
+    for row in catalog.cards(**filters):
+        key = str(row["id"])
+        ms = row["duration_ms"]
+        seconds = (ms or 0) // 1000
+        cover, fallback = covers.urls(row["cover_url"], row["cover_fallback"])
+        items.append(Track(id=key, title=row["title"], artist=row["artist"] or "未知歌手",
+                           album=row["album"] or "未知专辑", duration_ms=ms,
+                           duration=f"{seconds//60}:{seconds%60:02d}" if ms is not None else "--:--",
+                           cover_url=cover, cover_fallback=fallback,
+                           provider=row["provider"], playable=row["playable"], availability=row["availability"],
+                           color="#317e72" if row["playable"] else "#49536a", liked=key in LIKED_IDS))
+    return items
 
 
 def require_track(track_id: str) -> Track:
-    track = TRACKS.get(track_id)
-    if not track:
-        raise HTTPException(status_code=404, detail="Track not found")
-    return track
+    items = fetch_tracks(ids=[track_id])
+    if not items:
+        raise HTTPException(404, "歌曲不存在")
+    return items[0]
 
 
 app = FastAPI(title="Music Agent API", version="0.2.0")
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+app.add_api_route("/api/covers/{key}", covers.serve, methods=["GET"])
+app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "musicapp://desktop"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 
 @app.get("/api/health", response_model=HealthResponse)
@@ -118,19 +133,19 @@ def health() -> HealthResponse:
 
 
 @app.get("/api/tracks", response_model=list[Track])
-def tracks(mood: Mood | None = None, limit: int = Query(default=50, ge=1, le=100)) -> list[Track]:
-    items = [track_with_state(t) for t in TRACKS.values() if mood is None or t.mood == mood]
-    return items[:limit]
+def tracks(mood: Mood | None = None, limit: int = Query(50, ge=1, le=100),
+           offset: int = Query(0, ge=0)) -> list[Track]:
+    return [] if mood else fetch_tracks(limit=limit, offset=offset)
 
 
 @app.get("/api/tracks/{track_id}", response_model=Track)
 def track(track_id: str) -> Track:
-    return track_with_state(require_track(track_id))
+    return require_track(track_id)
 
 
 @app.get("/api/recommendations", response_model=list[Track])
 def recommendations(limit: int = Query(default=20, ge=1, le=100)) -> list[Track]:
-    return [track_with_state(TRACKS[i]) for i in RECENT_IDS[:limit] if i in TRACKS]
+    return fetch_tracks(limit=limit, playable_only=True)
 
 
 @app.get("/api/home")
@@ -139,38 +154,37 @@ def home() -> dict:
 
 
 @app.get("/api/search", response_model=list[Track])
-def search(q: str = Query(default="", max_length=120), mood: Mood | None = None, artist: str = Query(default="", max_length=80), album: str = Query(default="", max_length=120), lyric: str = Query(default="", max_length=120), limit: int = Query(default=50, ge=1, le=100)) -> list[Track]:
-    needle = q.strip().casefold() if isinstance(q, str) else ""
-    artist_value = artist if isinstance(artist, str) else ""
-    album_value = album if isinstance(album, str) else ""
-    lyric_value = lyric if isinstance(lyric, str) else ""
-    max_results = limit if isinstance(limit, int) else 50
-    result = [t for t in TRACKS.values() if (not needle or needle in f"{t.title} {t.artist} {t.album}".casefold()) and (not artist_value or artist_value.casefold() in t.artist.casefold()) and (not album_value or album_value.casefold() in t.album.casefold()) and (not lyric_value or lyric_value.casefold() in t.title.casefold()) and (mood is None or t.mood == mood)]
-    return [track_with_state(t) for t in result[:max_results]]
+def search(q: str = Query("", max_length=120), mood: Mood | None = None,
+           artist: str = Query("", max_length=80), album: str = Query("", max_length=120),
+           lyric: str = Query("", max_length=120), limit: int = Query(50, ge=1, le=100),
+           offset: int = Query(0, ge=0), playable_only: bool = False) -> list[Track]:
+    if lyric or mood:
+        return []
+    return fetch_tracks(q=q, playable_only=playable_only, artist=artist, album=album, limit=limit, offset=offset)
 
 
 @app.get("/api/library/likes", response_model=list[Track])
 def likes() -> list[Track]:
-    return [track_with_state(TRACKS[i]) for i in TRACKS if i in LIKED_IDS]
+    return fetch_tracks(ids=sorted(LIKED_IDS))
 
 
 @app.post("/api/library/likes/{track_id}", response_model=Track)
 def like(track_id: str) -> Track:
-    require_track(track_id)
+    item = require_track(track_id)
     LIKED_IDS.add(track_id)
-    return track_with_state(TRACKS[track_id])
+    return item.model_copy(update={"liked": track_id in LIKED_IDS})
 
 
 @app.delete("/api/library/likes/{track_id}", response_model=Track)
 def unlike(track_id: str) -> Track:
-    require_track(track_id)
+    item = require_track(track_id)
     LIKED_IDS.discard(track_id)
-    return track_with_state(TRACKS[track_id])
+    return item.model_copy(update={"liked": track_id in LIKED_IDS})
 
 
 @app.get("/api/library/recent", response_model=list[Track])
 def recent() -> list[Track]:
-    return [track_with_state(TRACKS[i]) for i in RECENT_IDS if i in TRACKS]
+    return fetch_tracks(ids=RECENT_IDS)
 
 
 @app.get("/api/library/local", response_model=list[Track])
@@ -185,7 +199,7 @@ def downloads() -> list[Track]:
 
 @app.get("/api/playback/queue", response_model=list[Track])
 def queue() -> list[Track]:
-    return [track_with_state(TRACKS[i]) for i in QUEUE_IDS if i in TRACKS]
+    return fetch_tracks(ids=QUEUE_IDS)
 
 
 @app.put("/api/playback/queue", response_model=list[Track])
@@ -196,9 +210,27 @@ def update_queue(payload: QueuePayload) -> list[Track]:
     return queue()
 
 
+@app.post("/api/playback/control")
+def control(command: Command, request: Request) -> dict:
+    if not request.client or request.client.host not in ("127.0.0.1", "::1"):
+        raise HTTPException(403, "仅支持本机播放")
+    if request.headers.get("X-Music-Desktop") != "1":
+        raise HTTPException(403, "需要桌面播放请求")
+    state = player.execute(command)
+    if command.action in ("play", "pause", "resume"):
+        record_event(PlaybackEvent(track_id=command.track_id,
+                                   action="pause" if command.action == "pause" else "play",
+                                   position=state["position"]))
+    return state
+
+
 @app.post("/api/playback/events")
 def playback_event(payload: PlaybackEvent) -> dict:
     require_track(payload.track_id)
+    return record_event(payload)
+
+
+def record_event(payload: PlaybackEvent) -> dict:
     event = {"id": str(uuid4()), **payload.model_dump(), "created_at": datetime.now(timezone.utc).isoformat()}
     PLAYBACK_EVENTS.append(event)
     if payload.action == "play":
@@ -223,7 +255,7 @@ def playlist(playlist_id: str) -> dict:
     item = PLAYLISTS.get(playlist_id)
     if not item:
         raise HTTPException(404, "Playlist not found")
-    return {**item, "tracks": [track_with_state(TRACKS[i]) for i in item["track_ids"] if i in TRACKS]}
+    return {**item, "tracks": fetch_tracks(ids=item["track_ids"])}
 
 
 @app.patch("/api/playlists/{playlist_id}")
@@ -278,14 +310,14 @@ def remove_from_playlist(playlist_id: str, track_id: str) -> dict:
 @app.get("/api/tracks/{track_id}/comments")
 def comments(track_id: str) -> list[dict]:
     require_track(track_id)
-    return COMMENTS[track_id]
+    return COMMENTS.setdefault(track_id, [])
 
 
 @app.post("/api/tracks/{track_id}/comments", status_code=201)
 def add_comment(track_id: str, payload: CommentCreate) -> dict:
     require_track(track_id)
     comment = {"id": str(uuid4()), "track_id": track_id, "author": PROFILE["display_name"], **payload.model_dump(), "likes": 0, "created_at": datetime.now(timezone.utc).isoformat()}
-    COMMENTS[track_id].append(comment)
+    COMMENTS.setdefault(track_id, []).append(comment)
     return comment
 
 
@@ -309,7 +341,7 @@ def report_comment(comment_id: str) -> dict:
 @app.post("/api/ai/chat")
 def ai_chat(payload: ChatRequest) -> dict:
     text = payload.message.casefold()
-    matches = search(q=payload.message, mood=None, limit=50)
+    matches = fetch_tracks(q=payload.message, limit=50, playable_only=True)
     if matches:
         answer = f"我找到了 {len(matches)} 首相关歌曲，已按你的描述整理。"
     elif "歌单" in text:
@@ -353,6 +385,8 @@ def export_account() -> dict:
 
 @app.delete("/api/account/data")
 def delete_account_data() -> dict:
+    RECENT_IDS.clear()
+    QUEUE_IDS.clear()
     LIKED_IDS.clear()
     PLAYLISTS.clear()
     PLAYBACK_EVENTS.clear()
