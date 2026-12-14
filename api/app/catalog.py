@@ -49,12 +49,16 @@ WITH sources AS (
 """
 
 
-def query(statement, params):
+def connect():
     url = os.getenv("DATABASE_URL") or dotenv_values(ENV).get("DATABASE_URL")
     if not url:
         raise HTTPException(503, "未配置 DATABASE_URL")
+    return psycopg.connect(url, connect_timeout=4, row_factory=dict_row, autocommit=True)
+
+
+def query(statement, params):
     try:
-        with psycopg.connect(url, connect_timeout=4, row_factory=dict_row) as db:
+        with connect() as db:
             return db.execute(CARDS + statement, params).fetchall()
     except psycopg.Error:
         raise HTTPException(503, "音乐库连接失败，请检查 PostgreSQL 和 catalog 迁移") from None
@@ -89,7 +93,7 @@ def audio(track_id):
     except ValueError:
         raise HTTPException(404, "歌曲不存在") from None
     rows = query("""
-        SELECT original_id, encrypted_id FROM sources
+        SELECT id AS source_id, original_id, encrypted_id FROM sources
         WHERE coalesce(recording_id,id)=%s AND playable
         ORDER BY fetched_at DESC, id LIMIT 1
     """, (key,))

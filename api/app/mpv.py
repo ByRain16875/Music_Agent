@@ -31,6 +31,8 @@ async def exchange(action, position, pipe):
     try:
         if await request("get_property", "idle-active"):
             return {"status": "stopped", "position": 0}
+        if action == "volume":
+            await request("set_property", "volume", position)
         if action in ("pause", "resume"):
             await request("set_property", "pause", action == "pause")
         if action == "seek":
@@ -40,9 +42,13 @@ async def exchange(action, position, pipe):
             if duration:
                 position = min(position, max(0, duration - 0.1))
             await request("seek", position, "absolute+exact")
+        if await request("get_property", "eof-reached"):
+            return {"status": "stopped", "position": 0, "ended": True}
         paused = await request("get_property", "pause")
         elapsed = await request("get_property", "time-pos")
         return {"status": "paused" if paused else "playing",
+                "volume": await request("get_property", "volume"),
+                "duration": await request("get_property", "duration"),
                 "position": position if action == "seek" else max(0, elapsed or 0)}
     finally:
         transport.close()

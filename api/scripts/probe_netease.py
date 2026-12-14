@@ -103,8 +103,14 @@ class LoginRequired(RuntimeError):
     pass
 
 
+class CommandUnavailable(RuntimeError):
+    pass
+
+
 def check_error(output: str, stage: str, failed: bool = False) -> None:
     # Don't echo raw CLI output: it may contain tokens, signed URLs or keys.
+    if failed and "unknown command" in output.lower():
+        raise CommandUnavailable(f"{stage}命令不可用，请检查当前应用的命令权限与 CLI 版本")
     if re.search(r"超限|限流|too many requests", output, re.I):
         raise RuntimeError(f"{stage}失败，网易云请求额度或频率受限")
     if re.search(r"ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONN|fetch failed", output, re.I):

@@ -12,7 +12,7 @@ EXPORTS = ROOT / "api" / "exports"
 TABLES = (
     "artist_aliases", "artists", "media", "recording_artists", "recording_isrcs",
     "recording_tags", "recordings", "release_artists", "release_groups", "release_tracks",
-    "releases", "source_matches", "source_tracks",
+    "releases", "source_lyrics", "source_matches", "source_tracks",
 )
 
 

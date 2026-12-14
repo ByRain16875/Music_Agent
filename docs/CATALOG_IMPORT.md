@@ -79,7 +79,7 @@ api\.venv\Scripts\python.exe api\scripts\reset_catalog.py
 api\.venv\Scripts\python.exe api\scripts\reset_catalog.py --apply
 ```
 
-脚本只操作本机 5432 端口的 music_agent 库，用 TRUNCATE 清空 catalog 的 13 张业务表。数据库提交后，再删除 api\exports 及子目录中的 JSON，文件不进入回收站。保留表结构、迁移记录、限流文件、封面缓存、账号凭证和其他文件。数据库和文件系统无法一起回滚，文件被占用时请解除占用并重新预览。再次运行不带参数的预览，业务表和 JSON 数量均应为 0。
+脚本只操作本机 5432 端口的 music_agent 库，用 TRUNCATE 清空 catalog 的 14 张业务表（含歌词缓存）。数据库提交后，再删除 api\exports 及子目录中的 JSON，文件不进入回收站。保留表结构、迁移记录、限流文件、封面缓存、账号凭证和其他文件。数据库和文件系统无法一起回滚，文件被占用时请解除占用并重新预览。再次运行不带参数的预览，业务表和 JSON 数量均应为 0。
 
 TRUNCATE 释放表中数据占用的空间，Docker 虚拟磁盘文件未必立即缩小。此操作不做磁盘安全擦除。无需删除 Docker 卷或重建数据库。
 
@@ -196,6 +196,30 @@ RETURNING m.recording_id, m.source_id, m.status;
 
 使用 `\q` 退出 psql。若未配置自动确认或平台没有对应版本，曲库可能只有候选或独立网易云歌曲。
 
+## 歌词批量缓存
+
+先完成曲库导入及 [003 迁移](MUSIC_CATALOG.md#快速初始化)。在项目根目录使用运行后端的同一 Windows 用户和 Python 环境。建议先预览，再小批量试抓。
+
+```cmd
+python api\scripts\backfill_lyrics.py
+python api\scripts\backfill_lyrics.py --visible-only --limit 3 --apply
+```
+
+默认递归读取 `api\exports`，用 `--exports api\exports\batch01` 指定批次，也可传单个 JSON。项目网易云导出取 `tracks[].encryptedId`，官方搜索响应取 `data.records[].id`。按 originalId 去重且与已入库音源的加密 ID 核对，跳过 MusicBrainz 文件和未入库或 ID 不符的歌曲。不会新增音源、自动匹配录音或改变播放权限。
+
+- 默认预览不调用 CLI，不写数据库。`--apply` 逐首请求并提交。去掉 `--visible-only` 会处理所有匹配音源，包括不可播放的版本，仅请求歌词。播放接口仍检查 visible。
+- `--original-id 1323035774` 指定单首，`--limit 3` 限制本次请求数，`--interval 2` 设置请求间隔为两秒，默认一秒。
+- 已缓存歌词有效期 30 天，明确无歌词或纯音乐为 1 天。重复运行跳过有效缓存，`--force` 可刷新。单首失败继续处理，登录失效、命令不可用或限流时中止，已提交的结果保留。
+- 查看缓存时可直接执行以下 SQL，检查四种歌词的字符数和更新时间。
+
+```sql
+SELECT s.original_id, s.title, length(l.lyric) AS original_chars,
+       length(l.trans_lyric) AS translated_chars, length(l.txt_lyric) AS text_chars,
+       length(l.roma_lyric) AS romanized_chars, l.no_lyric, l.pure_music, l.fetched_at
+FROM catalog.source_lyrics l JOIN catalog.source_tracks s ON s.id=l.source_id
+ORDER BY l.fetched_at DESC LIMIT 20;
+```
+
 ## 缓存和故障排查
 
 - Windows 有 D 盘时，FastAPI 和预热脚本默认共用 `D:\MA_cache`。没有 D 盘时使用 `%LOCALAPPDATA%\MusicAgent\covers`。可在根目录 .env 设置 `COVER_CACHE_DIR=D:/MA_cache` 覆盖默认值，重启后端生效。目录只存封面和缺图标记。图片有效期为 30 天，404 标记有效期为 30 分钟，有效期结束后在下次访问时刷新。浏览器可复用 1 天。
@@ -207,4 +231,4 @@ set "NCM_PROFILE_ROOT=%LOCALAPPDATA%\MusicAgentDesktop"
 python api\scripts\probe_netease.py --login
 ```
 
-- 测试可运行 `python -m pytest api\scripts -q`。数据库测试需用环境变量 CATALOG_TEST_DATABASE_URL 单独指定执行过 001 迁移的测试库，否则跳过。
+- 测试可运行 `python -m pytest api\scripts -q`。数据库测试需用环境变量 CATALOG_TEST_DATABASE_URL 单独指定执行过 001、002 和 003 迁移的测试库，否则跳过。

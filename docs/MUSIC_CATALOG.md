@@ -4,13 +4,15 @@
 
 ## 快速初始化
 
-在项目根目录的 Windows CMD 运行以下命令。等待 pg_isready 报告接受连接后执行迁移和回滚测试。已执行过 001 的环境可以直接开始[采集与导入](CATALOG_IMPORT.md)。
+在项目根目录的 Windows CMD 运行以下命令。等待 pg_isready 报告接受连接后执行迁移和回滚测试。已执行 001、002 的环境只需补跑 003。迁移均可重复运行。
 
 ```cmd
 cd /d D:\Pro\Music_Agent
 docker compose up -d postgres
 docker compose exec -T postgres pg_isready -U music -d music_agent
 docker compose exec -T postgres psql -X -U music -d music_agent < api\migrations\001_music_catalog.sql
+docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\002_accounts.sql
+docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\003_source_lyrics.sql
 docker compose exec -T postgres psql -X -U music -d music_agent < api\migrations\tests\catalog.sql
 docker compose exec -T postgres psql -X -U music -d music_agent -c "SELECT count(*) FROM catalog.track_cards"
 ```
@@ -31,7 +33,7 @@ docker compose exec -T postgres psql -X -U music -d music_agent -c "SELECT count
 
 ## 关系与字段
 
-数据库沿用 Compose 的 `music_agent`，音乐目录独立放在 `catalog`。共 13 张业务表、1 张迁移记录表、1 个展示视图。实体主键由 PostgreSQL 18 的 `uuidv7()` 生成，外部 MBID 在各实体表内唯一。关系表使用复合主键。
+数据库沿用 Compose 的 `music_agent`，音乐目录独立放在 `catalog`。共 14 张业务表、1 张迁移记录表、1 个展示视图。实体主键由 PostgreSQL 18 的 `uuidv7()` 生成，外部 MBID 在各实体表内唯一。关系表使用复合主键。
 
 ```mermaid
 erDiagram
@@ -68,6 +70,21 @@ MusicBrainz 以 `mb_qingtian.json` 的 `raw_response.recordings[]` 为准。顶�
 | source_matches | 站内 recording_id 与 source_id 组成主键，method 记录依据，reason 记录复核理由，reviewed_at 记录决定时间 |
 
 日期使用 `partial_date` 保存 YYYY、YYYY-MM、YYYY-MM-DD，校验真实日历日期。样本只有年份的 2008 原样保留。未知值用 SQL NULL。所有时长为毫秒，抓取时间使用带时区时间戳。
+
+## 歌词缓存
+
+[003_source_lyrics.sql](../api/migrations/003_source_lyrics.sql) 创建 `catalog.source_lyrics`。以 `source_id` 为主键，引用 `catalog.source_tracks.id`，删除音源时级联删除缓存。不同版本可保留各自时间轴，同一音源后续确认关联时无需搬迁歌词。
+
+| 数据库字段 | 网易云 data 字段 |
+|---|---|
+| lyric | lyric，保留原始 LRC 时间戳 |
+| trans_lyric | transLyric，带时间戳的译文 |
+| txt_lyric | txtLyric，保留换行的纯文本 |
+| roma_lyric | romalrc，兼容 romaLyric 和 romaLrc |
+| no_lyric、pure_music | noLyric、pureMusic |
+| fetched_at | 本次成功入库时间 |
+
+时间戳按毫秒对齐，空译文和音译不挤占下一行。接口失败、标识不符、没有正文且未明确标为无歌词的响应不会写入或覆盖缓存。操作见[歌词批量缓存](CATALOG_IMPORT.md#歌词批量缓存)。
 
 ## 导入和匹配
 
@@ -111,7 +128,7 @@ FastAPI 将 UUID 转为字符串并格式化时长。mood 可以为空。目录�
 
 ## 部署和验收
 
-按 [API README](../api/README.md#postgresql-18-music-catalog) 执行。Compose 在首次初始化空数据卷时创建数据库。已有数据卷先确认库名与用户，保留原卷。迁移通过 psql 执行，事务锁串行化并发运行，成功后登记版本。再次运行跳过已应用版本。后续结构变更追加 002 等新迁移。失败自动回滚，已提交的变更通过后续迁移修正。
+按 [API README](../api/README.md#postgresql-18-music-catalog) 执行。Compose 在首次初始化空数据卷时创建数据库。已有数据卷先确认库名与用户，保留原卷。迁移通过 psql 执行，事务锁串行化并发运行，成功后登记版本。再次运行跳过已应用版本。后续结构变更追加新迁移。失败自动回滚，已提交的变更通过后续迁移修正。
 
 [回滚测试](../api/migrations/tests/catalog.sql) 覆盖日期、无发行录音、多发行展示、候选隔离及重复确认。只导入最初《晴天》和《深海》样本时应得到 3 条录音、3 个发行组、12 个发行版、12 条发行曲目和 3 条独立音源。首次播放联调建议补查刘森《深海》的 MusicBrainz 录音，若无收录则选择两端均有的同一版本。
 

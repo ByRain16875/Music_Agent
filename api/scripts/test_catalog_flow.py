@@ -10,7 +10,7 @@ import pytest
 import collect_catalog as collector
 from import_catalog import snapshot
 
-from app import main, player
+from app import main, player, accounts
 
 
 def test_batch_resume(tmp_path, monkeypatch):
@@ -50,8 +50,9 @@ def test_player_flow(monkeypatch):
     monkeypatch.setattr(player.ncm, "client", lambda **kwargs: cli)
     monkeypatch.setattr(player.catalog, "audio", lambda _: dict(original_id="123", encrypted_id="a"*32))
     monkeypatch.setattr(main, "player", player.DesktopPlayer())
-    monkeypatch.setattr(main, "RECENT_IDS", [])
-    monkeypatch.setattr(main, "PLAYBACK_EVENTS", [])
+    events = []
+    monkeypatch.setitem(main.app.dependency_overrides, accounts.current_user, lambda: "tester")
+    monkeypatch.setattr(main, "record_event", events.append)
 
     async def check():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),
@@ -68,7 +69,7 @@ def test_player_flow(monkeypatch):
             assert (await client.post(url, json=payload)).status_code == 409
     asyncio.run(check())
     assert ("play", ("--song", "--encrypted-id", "a"*32, "--original-id", "123")) in commands
-    assert main.RECENT_IDS == ["id"]
+    assert [event.action for event in events] == ["play", "pause", "resume"]
     assert not any(cmd == "login" for cmd, _ in commands)
 
 
