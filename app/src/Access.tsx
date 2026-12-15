@@ -75,7 +75,7 @@ export function Access({ children }: {
   if (user) return children(user, logout)
   return <main className="access">
     <section className="access-panel">
-      <div className="brand"><span className="brand-mark">声</span>声线</div>
+      <div className="brand"><img className="brand-mark" src="/ShengXian.gif" alt="" />声线</div>
       <span className="eyebrow">{signed ? '02 / 02　播放授权' : '01 / 02　个人空间'}</span>
       <h1>{signed ? '连接网易云音乐' : register ? '创建声线账号' : '登录声线'}</h1>
       {signed ? <>

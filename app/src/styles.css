@@ -14,7 +14,8 @@ button { border: 0; cursor: pointer; color: inherit; }
 .app-shell { min-height: 100vh; display: flex; background: #101216; }
 .sidebar { position: sticky; top: 0; height: calc(100vh - 78px); overflow-y: auto; width: 232px; flex: 0 0 232px; border-right: 1px solid #272b33; padding: 30px 16px 18px; display: flex; flex-direction: column; }
 .brand { display: flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 800; letter-spacing: .02em; padding: 0 12px 40px; }
-.brand-mark { display: grid; place-items: center; width: 28px; height: 28px; background: #e8f27c; color: #171a1f; font-size: 15px; border-radius: 7px; }
+.brand-mark { width: 32px; height: 32px; border-radius: 8px; object-fit: contain; }
+.access .brand-mark { width: 40px; height: 40px; border-radius: 10px; }
 .sidebar-label, .eyebrow { font: 500 10px 'DM Mono', monospace; letter-spacing: .12em; text-transform: uppercase; color: #858b98; }
 .sidebar-label { padding: 0 12px 10px; }
 .library-label { margin-top: 34px; }
