@@ -17,20 +17,6 @@ docker compose exec -T postgres psql -X -U music -d music_agent < api\migrations
 docker compose exec -T postgres psql -X -U music -d music_agent -c "SELECT count(*) FROM catalog.track_cards"
 ```
 
-## 从样本决定数据粒度
-
-同一艺人的三条《晴天》搜索结果都要保留。以下 MBID 仅展示前八位，数据库存完整 UUID。
-
-| 录音 MBID 前缀 | 时长 ms | 首发日期 | ISRC | 样本中的发行版数 | 默认专辑展示 |
-|---|---:|---|---|---:|---|
-| 40ef3171 | 269706 | 2024-04-03 | 缺失 | 1 | Carnival |
-| 7b68447d | 270000 | 未知 | 缺失 | 0 | 空 |
-| 729c6839 | 269746 | 2003-07-29 | TWK970300503 | 11 | 葉惠美 |
-
-第一条与第三条只差 40 毫秒。按标题、歌手、时长去重会丢掉独立的 MBID。第三条在各发行版有 Sunny Day、晴天、Qíngtiān 等曲名，黑胶版曲号为 A3。搜索返回的发行信息可能不完整，不能据此认定某张专辑只有一首歌。
-
-网易云样本有刘森《深海》、翻唱版本和 Capper《深海》，均无 ISRC。刘森版本的 originalId 为 `1860234945`，时长 294226 ms。两份样本预期有 **0 条确认匹配**。
-
 ## 关系与字段
 
 数据库沿用 Compose 的 `music_agent`，音乐目录独立放在 `catalog`。共 14 张业务表、1 张迁移记录表、1 个展示视图。实体主键由 PostgreSQL 18 的 `uuidv7()` 生成，外部 MBID 在各实体表内唯一。关系表使用复合主键。
@@ -54,20 +40,20 @@ erDiagram
 
 MusicBrainz 以 `mb_qingtian.json` 的 `raw_response.recordings[]` 为准。顶层 `tracks[]` 用于核对摘要，`release_examples` 只含部分发行版。网易云使用导出的 `tracks[]`。完整类型、索引和约束见 [001_music_catalog.sql](../api/migrations/001_music_catalog.sql)。
 
-| 表 | JSON 来源与写入规则 |
-|---|---|
-| recordings | id → mbid，title、length → duration_ms、first-release-date、video、disambiguation，外层 fetched_at。score 只在当次检索有意义 |
-| artists | 录音及发行版 artist-credit[].artist 的 id、name、sort-name，按 MBID 复用 |
-| artist_aliases | artist.aliases[] 的 name、locale、sort-name、type、primary。无 locale 用空串，保留周杰伦、周杰倫、Jay Chou 等检索入口 |
-| recording_artists / release_artists | 分别读两级 artist-credit[]，数组顺序从 1 开始，保留署名 name 和 joinphrase。合辑艺人可以与单曲艺人不同 |
-| recording_isrcs | 每个 isrcs[] 一行，规范化为去连字符的大写值。同一 ISRC 可参与多条录音的匹配 |
-| recording_tags | tags[].name 和 count → votes，保留 pop、r b 等原始标签。标签可能描述风格以外的信息 |
-| release_groups | releases[].release-group 的 id、title、primary-type、secondary-types，用于专辑聚合 |
-| releases | 每个 releases[] 的 id、title、status、country、date、track-count 和 release-events。保留 Pseudo-Release，封面待有合法来源后补齐 |
-| media | 每个发行版的 media[]，存盘号 position、format、track-count 和可选 MBID |
-| release_tracks | media[].track[] 的 id、number、title、length。排序优先使用明确的 position，否则用 track-offset 加从 1 开始的数组序号，均未知时留空 |
-| source_tracks | provider 与字符串 originalId 联合唯一。保存 encryptedId、title、artist_credits、album、duration_ms、isrc、visible、fetched_at。艺人及专辑对象只保留公开名称和平台标识 |
-| source_matches | 站内 recording_id 与 source_id 组成主键，method 记录依据，reason 记录复核理由，reviewed_at 记录决定时间 |
+| 表                                  | JSON 来源与写入规则                                                                                                                                                   |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| recordings                          | id → mbid，title、length → duration_ms、first-release-date、video、disambiguation，外层 fetched_at。score 只在当次检索有意义                                          |
+| artists                             | 录音及发行版 artist-credit[].artist 的 id、name、sort-name，按 MBID 复用                                                                                              |
+| artist_aliases                      | artist.aliases[] 的 name、locale、sort-name、type、primary。无 locale 用空串，保留周杰伦、周杰倫、Jay Chou 等检索入口                                                 |
+| recording_artists / release_artists | 分别读两级 artist-credit[]，数组顺序从 1 开始，保留署名 name 和 joinphrase。合辑艺人可以与单曲艺人不同                                                                |
+| recording_isrcs                     | 每个 isrcs[] 一行，规范化为去连字符的大写值。同一 ISRC 可参与多条录音的匹配                                                                                           |
+| recording_tags                      | tags[].name 和 count → votes，保留 pop、r b 等原始标签。标签可能描述风格以外的信息                                                                                    |
+| release_groups                      | releases[].release-group 的 id、title、primary-type、secondary-types，用于专辑聚合                                                                                    |
+| releases                            | 每个 releases[] 的 id、title、status、country、date、track-count 和 release-events。保留 Pseudo-Release，封面待有合法来源后补齐                                       |
+| media                               | 每个发行版的 media[]，存盘号 position、format、track-count 和可选 MBID                                                                                                |
+| release_tracks                      | media[].track[] 的 id、number、title、length。排序优先使用明确的 position，否则用 track-offset 加从 1 开始的数组序号，均未知时留空                                    |
+| source_tracks                       | provider 与字符串 originalId 联合唯一。保存 encryptedId、title、artist_credits、album、duration_ms、isrc、visible、fetched_at。艺人及专辑对象只保留公开名称和平台标识 |
+| source_matches                      | 站内 recording_id 与 source_id 组成主键，method 记录依据，reason 记录复核理由，reviewed_at 记录决定时间                                                               |
 
 日期使用 `partial_date` 保存 YYYY、YYYY-MM、YYYY-MM-DD，校验真实日历日期。样本只有年份的 2008 原样保留。未知值用 SQL NULL。所有时长为毫秒，抓取时间使用带时区时间戳。
 
@@ -75,14 +61,14 @@ MusicBrainz 以 `mb_qingtian.json` 的 `raw_response.recordings[]` 为准。顶�
 
 [003_source_lyrics.sql](../api/migrations/003_source_lyrics.sql) 创建 `catalog.source_lyrics`。以 `source_id` 为主键，引用 `catalog.source_tracks.id`，删除音源时级联删除缓存。不同版本可保留各自时间轴，同一音源后续确认关联时无需搬迁歌词。
 
-| 数据库字段 | 网易云 data 字段 |
-|---|---|
-| lyric | lyric，保留原始 LRC 时间戳 |
-| trans_lyric | transLyric，带时间戳的译文 |
-| txt_lyric | txtLyric，保留换行的纯文本 |
-| roma_lyric | romalrc，兼容 romaLyric 和 romaLrc |
-| no_lyric、pure_music | noLyric、pureMusic |
-| fetched_at | 本次成功入库时间 |
+| 数据库字段           | 网易云 data 字段                   |
+| -------------------- | ---------------------------------- |
+| lyric                | lyric，保留原始 LRC 时间戳         |
+| trans_lyric          | transLyric，带时间戳的译文         |
+| txt_lyric            | txtLyric，保留换行的纯文本         |
+| roma_lyric           | romalrc，兼容 romaLyric 和 romaLrc |
+| no_lyric、pure_music | noLyric、pureMusic                 |
+| fetched_at           | 本次成功入库时间                   |
 
 时间戳按毫秒对齐，空译文和音译不挤占下一行。接口失败、标识不符、没有正文且未明确标为无歌词的响应不会写入或覆盖缓存。操作见[歌词批量缓存](CATALOG_IMPORT.md#歌词批量缓存)。
 

@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ChevronDown, Heart, ListEnd, ListMusic, ListPlus, Pause, Play, Repeat, Repeat1,
   SkipBack, SkipForward, SquarePlay, Trash2, Volume1, Volume2, VolumeX, X,
 } from 'lucide-react'
 import { musicApi, type Lyric, type Track } from './api'
+import { AlbumScene } from './AlbumScene'
 import './player.css'
 
 const modes = ['单次播放', '列表循环', '单曲循环'] as const
@@ -87,25 +88,69 @@ function LyricsView({ track, lines, index, message, close, retry }: {
 }) {
   const container = useRef<HTMLDivElement>(null)
   const focused = useRef<HTMLParagraphElement>(null)
-  useEffect(() => {
+  const centerLine = (behavior: ScrollBehavior) => {
     const root = container.current
     const line = focused.current
     if (root && line) root.scrollTo({
-      top: line.offsetTop - (root.clientHeight - line.clientHeight) / 2,
-      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+      top: line.offsetTop - (root.clientHeight - line.clientHeight) / 2, behavior,
     })
-  }, [index, lines])
+  }
+  useLayoutEffect(() => {
+    const root = container.current
+    if (!root) return
+    centerLine('instant')
+    const resize = new ResizeObserver(() => centerLine('instant'))
+    resize.observe(root)
+    return () => resize.disconnect()
+  }, [lines])
+
+  useEffect(() => {
+    if (index < 0) container.current?.scrollTo(0, 0)
+    else centerLine(window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth')
+  }, [index])
   return <section className="lyrics-view" aria-label="歌曲歌词">
     <button className="lyrics-close" aria-label="收起歌词" onClick={close}><ChevronDown /></button>
     <header><h2>{track.title}</h2><p>{track.artist}　/　{track.album}</p></header>
-    {message ? <div className="lyrics-message">{message}
-      {!message.startsWith('正在') && <button onClick={retry}>重试</button>}</div>
-      : <div ref={container} className={lines[0]?.ms == null ? 'lyrics-lines plain' : 'lyrics-lines'}>
+    <div className="lyrics-layout">
+      <AlbumScene key={track.id} track={track} />
+      {message ? <div className="lyrics-message">{message}
+        {!message.startsWith('正在') && <button onClick={retry}>重试</button>}
+      </div> : <div ref={container} className={lines[0]?.ms == null ? 'lyrics-lines plain' : 'lyrics-lines'}>
         {lines.map((line, i) => <p key={i} ref={index === i ? focused : null} aria-current={index === i}>
           {line.text}{line.translation && <span>{line.translation}</span>}
         </p>)}
       </div>}
+    </div>
   </section>
+}
+
+function Progress({ expanded, seconds, duration, status, busy, preview, onPreview, onSeek }:
+  Pick<Props, 'duration' | 'status' | 'busy' | 'preview' | 'onPreview' | 'onSeek'> &
+  { expanded: boolean; seconds: number }) {
+  const [hover, setHover] = useState<number | null>(null)
+  const played = duration ? seconds / duration : 0
+  const tip = preview !== null ? played : hover ?? played
+  return <div className="progress">
+    {!expanded && <span>{clock(seconds)}</span>}
+    <input type="range" className="seek-bar" aria-label="播放进度" aria-valuetext={clock(seconds)}
+      disabled={busy || !duration || status === 'stopped'} min={0} max={duration || 1} step={0.1} value={seconds}
+      style={{ backgroundSize: played * 100 + '% ' + (expanded ? '100%' : '3px') }}
+      onPointerMove={expanded ? e => {
+        const bounds = e.currentTarget.getBoundingClientRect()
+        // The native range stops half a thumb width from each edge.
+        const ratio = (e.clientX - bounds.left - 7) / (bounds.width - 14)
+        setHover(Math.min(1, Math.max(0, ratio)))
+      } : undefined}
+      onPointerLeave={() => setHover(null)}
+      onChange={e => onPreview(e.currentTarget.valueAsNumber)}
+      onPointerUp={e => onSeek(e.currentTarget.valueAsNumber)}
+      onPointerCancel={() => onPreview(null)}
+      onKeyUp={e => { if (preview !== null) onSeek(e.currentTarget.valueAsNumber) }}
+      onBlur={() => onPreview(null)} />
+    {expanded ? <span className="seek-tip" style={{ left: 'clamp(62px, ' + tip * 100 + '%, 100% - 62px)' }}>
+      {clock(tip * duration)} / {duration ? clock(duration) : '--:--'}
+    </span> : <span>{duration ? clock(duration) : '--:--'}</span>}
+  </div>
 }
 
 export function PlayerBar(props: Props) {
@@ -167,14 +212,14 @@ export function PlayerBar(props: Props) {
     if (line.ms === null || line.ms > seconds * 1000) break
     index++
   }
-  const snippet = active && lines[index]?.text
+  const snippet = !expanded && active && lines[index]?.text
   const ModeIcon = icons[mode]
   const nextMode = modes[(modes.indexOf(mode) + 1) % modes.length]
   return <>
     {expanded && current && <LyricsView track={current} lines={lines} index={index}
       message={result?.message ?? '正在获取歌词…'} close={() => setExpanded(false)}
       retry={() => { setLyrics(undefined); setAttempt(n => n + 1) }} />}
-    <footer className="player-bar">
+    <footer className={expanded ? 'player-bar detail-bar' : 'player-bar'}>
       <div className="now-playing">
         <button className="cover-toggle" disabled={!current?.playable} aria-label={expanded ? '收起歌词页' : '查看歌词'}
           aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{props.cover}</button>
@@ -191,18 +236,8 @@ export function PlayerBar(props: Props) {
             <button disabled={busy || queue.length < 2} onClick={() => props.onSkip(1)} aria-label="下一首"><SkipForward size={17} fill="currentColor" /></button>
           </div>
         </div>
-        <div className="progress">
-          <span>{clock(seconds)}</span>
-          <input type="range" className="seek-bar" aria-label="播放进度" aria-valuetext={clock(seconds)}
-            disabled={busy || !duration || !active} min={0} max={duration || 1} step={0.1} value={seconds}
-            style={{ backgroundSize: (duration ? seconds / duration * 100 : 0) + '% 3px' }}
-            onChange={e => props.onPreview(e.currentTarget.valueAsNumber)}
-            onPointerUp={e => props.onSeek(e.currentTarget.valueAsNumber)}
-            onPointerCancel={() => props.onPreview(null)}
-            onKeyUp={e => { if (preview !== null) props.onSeek(e.currentTarget.valueAsNumber) }}
-            onBlur={() => props.onPreview(null)} />
-          <span>{duration ? clock(duration) : '--:--'}</span>
-        </div>
+        <Progress expanded={expanded} seconds={seconds} duration={duration} status={status} busy={busy}
+          preview={preview} onPreview={props.onPreview} onSeek={props.onSeek} />
       </div>
       <div className="player-extra">
         <Like track={current} onLike={props.onLike} />
