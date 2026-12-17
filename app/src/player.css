@@ -124,6 +124,9 @@ html:has(.lyrics-view) { overflow: hidden; }
 .lyrics-view h2, .lyrics-view header p { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .lyrics-view h2 { margin: 0; font-size: clamp(23px, 2vw, 32px); }
 .lyrics-view header p { color: #ffffffb3; font-size: clamp(14px, 1.1vw, 17px); margin: 10px 0 0; }
+.lyrics-view header p { white-space: normal; overflow-wrap: anywhere; }
+.lyrics-view header button { display: inline; width: auto; height: auto; border-radius: 0; color: inherit; }
+.lyrics-view header button:hover { color: #fff; background: none; text-decoration: underline; text-underline-offset: 4px; }
 .lyrics-layout {
   flex: 1; min-height: 0; display: grid; grid-template-columns: 46% 54%;
   grid-template-rows: minmax(0, 1fr); width: min(100%, 1700px); align-self: center;

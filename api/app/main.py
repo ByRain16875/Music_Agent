@@ -19,11 +19,22 @@ from .player import Command, player
 Mood = Literal["focus", "evening", "energy", "chill"]
 
 
+class Credit(BaseModel):
+    id: UUID
+    name: str
+    join: str = ""
+
+
 class Track(BaseModel):
     id: str
     title: str
     artist: str
     album: str
+    artists: list[Credit] = Field(default_factory=list)
+    release_id: UUID | None = None
+    slot_id: UUID | None = None
+    disc: int | None = None
+    position: int | None = None
     duration: str
     mood: Mood | None = None
     cover_url: str | None = None
@@ -100,6 +111,31 @@ COMMENTS: dict[tuple[UUID, str], list[dict]] = {}
 SETTINGS = {"quality": "high", "theme": "dark", "cache_directory": "", "autoplay": True, "crossfade_seconds": 3}
 
 
+class DirectoryItem(BaseModel):
+    kind: Literal["artist", "album"]
+    id: UUID
+    name: str
+    description: str | None
+    category: str | None
+    country: str | None
+    date: str | None
+    artist: str | None
+    total: int
+    cover_url: str | None
+    cover_fallback: str | None
+
+
+class DirectoryDetail(BaseModel):
+    item: DirectoryItem
+    related: list[DirectoryItem]
+    tracks: list[Track]
+
+
+def directory_item(row):
+    primary, fallback = covers.urls(row["cover_url"], row["cover_fallback"])
+    return DirectoryItem(**{**row, "cover_url": primary, "cover_fallback": fallback})
+
+
 def fetch_tracks(**filters) -> list[Track]:
     items = []
     cards = catalog.cards(**filters)
@@ -113,7 +149,9 @@ def fetch_tracks(**filters) -> list[Track]:
         ms = row["duration_ms"]
         seconds = (ms or 0) // 1000
         cover, fallback = covers.urls(row["cover_url"], row["cover_fallback"])
-        items.append(Track(id=key, title=row["title"], artist=row["artist"] or "未知歌手",
+        items.append(Track(id=key, title=row.get("slot_title") or row["title"], artist=row["artist"] or "未知歌手",
+                           artists=row.get("artists") or [], release_id=row.get("release_id"),
+                           slot_id=row.get("slot_id"), disc=row.get("disc"), position=row.get("position"),
                            album=row["album"] or "未知专辑", duration_ms=ms,
                            duration=f"{seconds//60}:{seconds%60:02d}" if ms is not None else "--:--",
                            cover_url=cover, cover_fallback=fallback,
@@ -180,6 +218,25 @@ def search(q: str = Query("", max_length=120), mood: Mood | None = None,
     if lyric or mood:
         return []
     return fetch_tracks(q=q, playable_only=playable_only, artist=artist, album=album, limit=limit, offset=offset)
+
+
+@private.get("/api/directory")
+def directory(q: str = Query(..., min_length=1, max_length=120)) -> list[DirectoryItem]:
+    return [directory_item(row) for row in catalog.directory(q)]
+
+
+@private.get("/api/directory/{kind}/{key}")
+def directory_detail(kind: Literal["artist", "album"], key: UUID) -> DirectoryDetail:
+    item = directory_item(catalog.entry(kind, key))
+    linked = [directory_item(row) for row in catalog.related(kind, key)]
+    if kind == "album":
+        songs = fetch_tracks(release_id=key)
+        for song in songs:
+            song.album, song.release_id = item.name, item.id
+            song.cover_url, song.cover_fallback = item.cover_url, item.cover_fallback
+    else:
+        songs = fetch_tracks(artist_id=key)
+    return DirectoryDetail(item=item, related=linked, tracks=songs)
 
 
 @private.get("/api/library/likes", response_model=list[Track])

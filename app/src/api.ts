@@ -5,6 +5,11 @@ export type Track = {
   title: string
   artist: string
   album: string
+  artists: {id: string; name: string; join: string}[]
+  release_id: string | null
+  slot_id: string | null
+  position: number | null
+  disc: number | null
   duration: string
   mood: Mood | null
   duration_ms: number | null
@@ -16,6 +21,14 @@ export type Track = {
   color: string
   liked?: boolean
 }
+
+export type EntryRef = { kind: 'artist' | 'album'; id: string }
+export type Entry = EntryRef & {
+  name: string; description: string | null; category: string | null; country: string | null
+  date: string | null; artist: string | null; total: number
+  cover_url: string | null; cover_fallback: string | null
+}
+export type Detail = { item: Entry; related: Entry[]; tracks: Track[] }
 
 export type Lyric = { ms: number | null; text: string; translation: string | null; romanization?: string }
 export type PlayerState = { status: string; position: number; duration?: number; volume?: number; ended?: boolean }
@@ -51,6 +64,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const musicApi = {
+  directory: (q: string) => request<Entry[]>('/api/directory?q=' + encodeURIComponent(q)),
+  detail: ({ kind, id }: EntryRef) => request<Detail>(`/api/directory/${kind}/${id}`),
   authenticate: (register: boolean, username: string, password: string) =>
     request<{ token: string }>(register ? '/api/auth/register' : '/api/auth/login',
       { method: 'POST', body: JSON.stringify({ username, password }) }),

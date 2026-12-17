@@ -8,7 +8,7 @@ call api\.venv\Scripts\activate.bat
 python -m uvicorn app.main:app --app-dir api --host 127.0.0.1 --port 8000
 ```
 
-The music catalog requires PostgreSQL 18 and DATABASE_URL. Apply migrations 001–003. The accounts schema persists user libraries, profile fields and preferences. Comments remain in memory. Run one local worker for desktop playback. See [batch collection and playback](../docs/CATALOG_IMPORT.md).
+The music catalog requires PostgreSQL 18 and DATABASE_URL. Apply migrations 001–004. The accounts schema persists user libraries, profile fields and preferences. Comments remain in memory. Run one local worker for desktop playback. See [batch collection and playback](../docs/CATALOG_IMPORT.md).
 
 ## 登录与本机授权
 
@@ -19,6 +19,12 @@ The music catalog requires PostgreSQL 18 and DATABASE_URL. Apply migrations 001�
 - 收藏使用 `GET /api/library/likes`、`POST|DELETE /api/library/likes/{id}`。最近播放展示最近 20 首不同歌曲，完整事件保存在 playback_events。继续播放单独计为 resume。统计时长仅累计上报完成的曲目，不能代表准确收听时长。队列仅接受可播放卡片，重新进入时恢复队首，不自动播放。
 - `POST /api/playlists` 接收 `{"name":"夜跑"}`。通过 `POST|DELETE /api/playlists/{id}/tracks/{track_id}` 增删，重复加入同一歌曲不改变顺序。歌单按所有者隔离，is_public 暂不开放跨账号访问。资料和设置支持 GET/PATCH，音质、主题、自动播放目前仅保存偏好。
 - `DELETE /api/account/data` 清除本人收藏、队列、歌单、播放事件和内存评论，保留账号、会话、资料和设置。
+
+## 歌手与专辑
+
+- `GET /api/directory?q=TWICE` 返回最多 12 个匹配的歌手和专辑。歌曲列表仍由 `GET /api/search` 分页提供，支持艺人别名和发行名。
+- `GET /api/directory/artist/{id}` 和 `GET /api/directory/album/{id}` 返回 `item`、`related` 和 `tracks`。参数为站内艺人或发行版 UUID。详情包含所有本地曲目，包括暂不可播放的歌曲。
+- 歌曲的 `artists[]` 保留各署名的 ID、显示名和连接词。`release_id` 指向专辑，专辑曲目另有 `slot_id`、`disc` 和 `position`，播放与收藏继续使用录音 ID。
 
 ## 播放栏与歌词
 

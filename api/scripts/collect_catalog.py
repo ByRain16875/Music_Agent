@@ -18,12 +18,15 @@ import time
 import httpx
 
 if __package__:
-    from . import probe_musicbrainz as mb, probe_netease as ncm, recording_selection as ranking
+    from . import album_selection, probe_musicbrainz as mb, probe_netease as ncm, recording_selection as ranking
+    from .music_names import local_names, match_key, simplified
     from .probe_export import export_json
 else:
+    import album_selection
     import probe_musicbrainz as mb
     import probe_netease as ncm
     import recording_selection as ranking
+    from music_names import local_names, match_key, simplified
     from probe_export import export_json
 
 
@@ -46,7 +49,13 @@ def output_path(folder, provider, query):
 def collect_artist(args, artist, title):
     query = dict(artist=artist, title=title, pages=args.pages, limit=args.limit,
                  originals=args.originals, variants=args.variants, per_artist=args.per_artist)
-    if getattr(args, "visible_index", None):
+    if not title:
+        query["strategy"] = album_selection.STRATEGY
+        query["target"] = args.album_target
+        # Keep existing newest-first snapshots and partial downloads reusable.
+        if getattr(args, "sort", "newest") != "newest":
+            query["sort"] = args.sort
+    elif getattr(args, "visible_index", None):
         query["visible_priority"] = sha256(json.dumps(sorted(
             (k, sorted(v)) for k, v in args.visible_index.items()
         )).encode()).hexdigest()
@@ -59,75 +68,81 @@ def collect_artist(args, artist, title):
     with closing(sqlite3.connect(checkpoint)) as db:
         db.execute("CREATE TABLE IF NOT EXISTS pages (key TEXT PRIMARY KEY, payload BLOB NOT NULL)")
 
-        def page_request(stage, expr, limit, offset):
-            key = json.dumps([expr, limit, offset])
-            label = f"MusicBrainz {artist} {stage} offset={offset} limit={limit}"
+        def fetch(resource, params, validate=None):
+            key = json.dumps([resource, params], sort_keys=True)
+            label = f"MusicBrainz {artist} {resource} offset={params.get('offset', 0)}"
             cached = db.execute("SELECT payload FROM pages WHERE key=?", (key,)).fetchone()
             if cached:
                 print(f"{label}，复用已完成页", file=sys.stderr)
-                return json.loads(zlib.decompress(cached[0]))
+                data = json.loads(zlib.decompress(cached[0]))
+                return validate(data) if validate else data
             print(label, file=sys.stderr)
             try:
-                data = mb.search_query(expr, limit, offset, args.interval, getattr(args, "retries", 5))
+                response = mb.request(dict(params, fmt="json"), args.interval,
+                                      getattr(args, "retries", 5), mb.BASE + resource)
+                response.raise_for_status()
+                data = response.json()
             except httpx.HTTPStatusError as exc:
                 raise RuntimeError(f"{label} HTTP {exc.response.status_code}") from None
             except httpx.RequestError as exc:
                 raise RuntimeError(f"{label} {type(exc).__name__}") from None
+            if not isinstance(data, dict):
+                raise RuntimeError(f"{label} 返回格式异常")
+            result = validate(data) if validate else data
+            if resource in ("release-group", "release"):
+                total = data.get(resource + "-count")
+                if not isinstance(total, int) or (total > params["offset"] and not data.get(resource + "s")):
+                    raise RuntimeError(f"{label} 分页不完整")
+            if not validate and not isinstance(data.get(resource + "s"), list):
+                raise RuntimeError(f"{label} 响应不完整")
             payload = zlib.compress(json.dumps(data, ensure_ascii=False).encode())
             with db:
                 db.execute("INSERT OR REPLACE INTO pages VALUES (?, ?)", (key, payload))
-            return data
+            return result
 
-        picked, ordering = fetch_recordings(args, artist, title, page_request)
-        query["ranking"] = ordering
-        export_json("musicbrainz", query, [mb.summary(row) for row in picked], target,
+        def album_stats(mbid):
+            key = f"listenbrainz:release-groups:{mbid}"
+            cached = db.execute("SELECT payload FROM pages WHERE key=?", (key,)).fetchone()
+            if cached:
+                return json.loads(zlib.decompress(cached[0]))
+            stats = ranking.popularity(mbid, ncm.ENV_FILE, albums=True)
+            with db:
+                db.execute("INSERT OR REPLACE INTO pages VALUES (?, ?)",
+                           (key, zlib.compress(json.dumps(stats).encode())))
+            return stats
+
+        if title:
+            size = min(args.pages * args.limit, args.per_artist)
+            picked = fetch_title(args, artist, title, fetch)[:size]
+        else:
+            picked = album_selection.collect(fetch, artist, args.album_target, args.originals, args.variants,
+                                             query.get("sort", "newest"), album_stats)
+        summaries = [mb.summary(row) for row in picked]
+        if not title:
+            for summary, row in zip(summaries, picked):
+                release = row["releases"][0]
+                disc = release["media"][0]
+                track = disc["track"][0]
+                summary.update(release_group_mbid=release["release-group"]["id"],
+                               disc=disc["position"], position=track["position"], track_mbid=track["id"])
+        export_json("musicbrainz", query, summaries, target,
                     raw_response={"recordings": picked, "count": len(picked)})
     checkpoint.unlink(missing_ok=True)
     return picked
 
 
-def fetch_recordings(args, artist, title, page_request):
-    size = min(args.pages * args.limit, args.per_artist)
+def fetch_title(args, artist, title, fetch):
     rows = []
-    # Prefer released album tracks with identifiers. Broaden if the artist has few.
-    if not title:
-        expr = f"artist:{mb.phrase(artist)} AND status:official AND primarytype:album AND isrc:*"
-        for page in range(args.pages):
-            result = page_request(f"正式专辑 {page+1}/{args.pages}", expr, args.limit, page * args.limit)
-            rows.extend(result["recordings"])
-            if len(result["recordings"]) < args.limit or len(rows) >= result.get("count", 10000):
-                break
-
-    def selected(popularity=None):
-        eligible = [row for row in rows if
-                    (not row.get("artist-credit") or artist_names(row, artist))
-                    and (not title or ranking.normalized(row["title"]) == ranking.normalized(title))]
-        variants = max(args.variants, 1) if title else args.variants
-        return ranking.select(eligible, artist, args.originals, variants, popularity, bool(title),
-                              preferred=preferred_ids(eligible, getattr(args, "visible_index", {})))[:size]
-
-    if sum(not ranking.family(row)[1] for row in selected()) < size:
-        for page in range(args.pages):
-            offset = page * args.limit
-            result = page_request(f"普通搜索 {page+1}/{args.pages}", mb.expression(title, artist), args.limit, offset)
-            rows.extend(result["recordings"])
-            if len(result["recordings"]) < args.limit or offset + args.limit >= result.get("count", 10000):
-                break
-
-    popularity = {}
-    if not title and rows:
-        popularity = ranking.popular(ranking.artist_id(rows, artist), ncm.ENV_FILE)
-        print(f"{artist} 排序依据", "ListenBrainz 听众数" if popularity else "发行与标签信息")
-        # Fetch chart leaders even if they are outside the first search pages.
-        existing = {row["id"] for row in rows}
-        leaders = sorted(popularity, key=popularity.get, reverse=True)[:size]
-        missing = [key for key in leaders if key not in existing]
-        for start in range(0, len(missing), 20):
-            expr = " OR ".join("rid:" + key for key in missing[start:start+20])
-            result = page_request(f"热门录音补查 {start//20+1}/{(len(missing)+19)//20}", expr, 20, 0)
-            rows.extend(result["recordings"])
-
-    return selected(popularity), "listenbrainz" if popularity else "metadata"
+    for page in range(args.pages):
+        offset = page * args.limit
+        result = fetch("recording", dict(query=mb.expression(title, artist), limit=args.limit, offset=offset))
+        rows.extend(result["recordings"])
+        if len(result["recordings"]) < args.limit or offset + args.limit >= result.get("count", 10000):
+            break
+    eligible = [row for row in rows if (not row.get("artist-credit") or artist_names(row, artist))
+                and ranking.normalized(row["title"]) == ranking.normalized(title)]
+    return ranking.select(eligible, artist, args.originals, max(args.variants, 1), explicit=True,
+                          preferred=preferred_ids(eligible, getattr(args, "visible_index", {})))
 
 
 def existing_rows(path):
@@ -135,7 +150,7 @@ def existing_rows(path):
     for file in files:
         data = json.loads(file.read_text(encoding="utf-8-sig"))
         if data["provider"] == "musicbrainz":
-            yield from data["raw_response"]["recordings"]
+            yield data.get("query", {}), data["raw_response"]["recordings"]
 
 
 def visible_index(path):
@@ -156,15 +171,15 @@ def visible_index(path):
                 and re.fullmatch("[a-fA-F0-9]{32}", song.get("encryptedId") or "")):
             for name in song.get("artists") or [a.get("name") for a in song.get("artist_credits", [])]:
                 if name:
-                    pair = ranking.normalized(song["title"]), ranking.normalized(name)
+                    pair = match_key(song["title"]), match_key(name)
                     index.setdefault(pair, set()).add(song.get("duration_ms") or 0)
     return index
 
 
 def credit_names(credit):
     entity = credit["artist"]
-    return {ranking.normalized(name) for name in (
-        credit.get("name"), entity["name"], *(a["name"] for a in entity.get("aliases") or [])
+    return {match_key(name) for name in (
+        credit.get("name"), entity["name"], *local_names(credit), *(a["name"] for a in entity.get("aliases") or [])
     ) if name}
 
 
@@ -175,14 +190,14 @@ def preferred_ids(rows, index):
         not length or not row.get("length") or abs(length - row["length"]) <= 3000
         for credit in row.get("artist-credit") or []
         for name in credit_names(credit)
-        for length in index.get((ranking.normalized(row["title"]), name), ())
+        for length in index.get((match_key(row["title"]), name), ())
     )}
 
 
 def artist_names(row, artist):
     for credit in row.get("artist-credit") or []:
         names = credit_names(credit)
-        if ranking.normalized(artist) in names:
+        if match_key(artist) in names:
             return names
     return set()
 
@@ -195,11 +210,11 @@ class Search:
 
     @property
     def keyword(self):
-        return f"{self.title} {self.artist}"
+        return f"{simplified(self.title)} {simplified(self.artist)}"
 
     def matches(self, song):
-        return (ranking.normalized(song["title"] or "") == ranking.normalized(self.title)
-                and any(ranking.normalized(name) in self.aliases | {ranking.normalized(self.artist)}
+        return (match_key(song["title"] or "") == match_key(self.title)
+                and any(match_key(name) in self.aliases | {match_key(self.artist)}
                         for name in song["artists"] if name))
 
 
@@ -226,6 +241,7 @@ def collect_sources(args, searches):
         raise RuntimeError("请先通过 probe_netease.py --login 完成授权")
     batch = {}
     songs = {}
+    failed = 0
 
     def flush():
         if batch:
@@ -239,9 +255,18 @@ def collect_sources(args, searches):
             keyword = search.keyword
             if number:
                 time.sleep(args.interval)
-            result = run("搜索", "search", "song", "--keyword", keyword,
-                         "--userInput", f"搜索歌曲 {keyword}")
-            hits = [song for song in ncm.songs_from(result) if search.matches(song)]
+            try:
+                result = run("搜索", "search", "song", "--keyword", keyword,
+                             "--userInput", f"搜索歌曲 {keyword}")
+                candidates = ncm.songs_from(result)
+            except ncm.SongResponseError as exc:
+                failed += 1
+                print(f"搜索「{keyword}」失败，{exc}。保留待重试。", file=sys.stderr)
+                continue
+            except RuntimeError as exc:
+                raise RuntimeError(f"搜索「{keyword}」失败，{exc}") from exc
+            same_title = [song for song in candidates if match_key(song["title"] or "") == match_key(search.title)]
+            hits = [song for song in same_title if search.matches(song)]
             hits.sort(key=lambda song: song["visible"] is not True)
             unique = {}
             for song in hits:
@@ -250,7 +275,8 @@ def collect_sources(args, searches):
             batch[keyword] = [song["originalId"] for song in kept]
             for song in kept:
                 songs[song["originalId"]] = song
-            print(f"{keyword} 同名同艺人 {len(kept)} 条，CLI 可见 {sum(s['visible'] is True for s in kept)} 条")
+            print(f"{keyword} 搜索返回 {len(candidates)} 条，同名 {len(same_title)} 条，同名同艺人 {len(hits)} 条，"
+                  f"CLI 可见 {sum(s['visible'] is True for s in kept)} 条")
             if len(batch) >= args.netease_batch:
                 flush()
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired, KeyboardInterrupt):
@@ -259,6 +285,8 @@ def collect_sources(args, searches):
     flush()
     if len(pending) > args.netease:
         print("已达到本次网易云搜索上限，重复命令可继续")
+    if failed:
+        raise RuntimeError(f"网易云有 {failed} 个搜索词响应异常，其他结果已保存，重跑原命令可重试")
 
 
 def collect(args):
@@ -269,17 +297,28 @@ def collect(args):
     counts = Counter()
     failures = 0
 
-    def enqueue(rows, default_artist=""):
+    def enqueue(rows, album_artist=""):
+        if album_artist:
+            preferred = preferred_ids(rows, args.visible_index)
+            popularity = ranking.popular(ranking.artist_id(rows, album_artist), ncm.ENV_FILE)
+            rows = sorted(rows, key=lambda r: (r["id"] in preferred, popularity.get(r["id"], (0, 0))), reverse=True)
         for row in rows:
             credits = row.get("artist-credit") or []
-            artist = default_artist or (credits[0]["artist"]["name"] if credits else "")
+            artist = credits[0]["artist"]["name"] if credits else album_artist
+            if credits and match_key(album_artist) in credit_names(credits[0]):
+                artist = album_artist
             key = ranking.normalized(artist)
-            if artist and counts[key] < args.per_artist:
+            if artist and (album_artist or counts[key] < args.per_artist):
                 searches.append(Search(row["title"], artist, artist_names(row, artist)))
                 counts[key] += 1
 
     if args.from_mb:
-        rows = list(existing_rows(args.from_mb))
+        rows = []
+        for query, batch in existing_rows(args.from_mb):
+            if query.get("strategy") == album_selection.STRATEGY:
+                enqueue(album_selection.prefix(batch, args.backfill_target), query["artist"])
+            else:
+                rows.extend(batch)
         enqueue(ranking.select(rows, "", args.originals, args.variants,
                                preferred=preferred_ids(rows, args.visible_index)))
         if not searches:
@@ -292,9 +331,9 @@ def collect(args):
             if title:
                 for row in rows:
                     searches[-1].aliases.update(artist_names(row, artist))
-            else:
+            elif args.netease:
                 enqueue(rows, artist)
-        except (httpx.HTTPError, RuntimeError, ValueError, KeyError, OSError, sqlite3.Error) as exc:
+        except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
             failures += 1
             detail = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
             print(f"MusicBrainz {artist} 失败：{detail}。保留已完成页，重跑原命令可续抓。", file=sys.stderr)
@@ -307,20 +346,34 @@ def collect(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artist", action="append", default=[])
+    parser.add_argument("--sort", choices=("newest", "popular", "balanced"), default="newest",
+                        help="按艺人选专辑：最新发行（默认）、热门优先、综合热度与发行时间")
     parser.add_argument("--from-mb", type=Path, help="使用已有 MusicBrainz 导出补搜网易云")
     parser.add_argument("--prefer-visible", type=Path, help="参考旧网易云导出，优先选取曾有可见音源的录音")
     parser.add_argument("--csv", type=Path, help="UTF-8，artist 必填，title 可空")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--limit", type=int, default=25, help="每页录音数，最多 100")
-    parser.add_argument("--pages", type=int, default=1, help="每个查询的最大页数")
+    parser.add_argument("--limit", type=int, help="按艺人采集的曲目目标，指定歌名时为每页条数，最多 100")
+    parser.add_argument("--pages", type=int, default=1, help="按艺人采集时乘以 limit，指定歌名时为最大页数")
     parser.add_argument("--interval", type=float, default=5, help="请求间隔秒数，默认 5")
     parser.add_argument("--retries", type=int, default=5, choices=range(0, 9), help="MusicBrainz 每页最大重试次数")
     parser.add_argument("--netease", type=int, default=0, help="本次最多新增多少次网易云搜索")
     parser.add_argument("--netease-batch", type=int, default=20, help="每份网易云 JSON 的搜索次数")
-    parser.add_argument("--per-artist", type=int, default=10, help="按艺人采集或补搜时每位最多选取的录音数")
-    parser.add_argument("--originals", type=int, choices=(1, 2, 3), default=1)
-    parser.add_argument("--variants", type=int, choices=(0, 1, 2), default=0)
+    parser.add_argument("--per-artist", type=int, help="每位艺人的曲目目标，整张专辑收尾")
+    parser.add_argument("--originals", type=int, choices=(1, 2, 3), default=1, help="同名普通专辑组或指定歌名原版上限")
+    parser.add_argument("--variants", type=int, choices=(0, 1, 2), default=0, help="同名现场、混音、精选等专辑组或单曲变体上限")
     args = parser.parse_args()
+    # Preserve recording search defaults without silently capping --limit 50 at ten.
+    targets = []
+    if args.limit is not None:
+        targets.append(args.limit * args.pages)
+    if args.per_artist is not None:
+        targets.append(args.per_artist)
+    args.backfill_target = min(targets, default=None)
+    args.album_target = min(targets, default=10)
+    if args.limit is None:
+        args.limit = 25
+    if args.per_artist is None:
+        args.per_artist = 10
     if args.netease_batch < 1:
         parser.error("--netease-batch 必须是正整数")
     if args.from_mb and args.netease <= 0:

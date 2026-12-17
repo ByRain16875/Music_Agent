@@ -54,21 +54,31 @@ def artist_id(rows, name):
     return ids.most_common(1)[0][0] if ids else None
 
 
-def popular(mbid, env_file):
+def popularity(mbid, env_file, *, albums=False):
     token = os.getenv("LISTENBRAINZ_TOKEN") or dotenv_values(env_file).get("LISTENBRAINZ_TOKEN")
     if not token or not mbid:
+        if albums:
+            raise RuntimeError("专辑热度排序需要在 .env 设置 LISTENBRAINZ_TOKEN，或使用 --sort newest")
         return {}
+    resource = "release-groups" if albums else "recordings"
+    field = "release_group_mbid" if albums else "recording_mbid"
     try:
         response = httpx.get(
-            f"https://api.listenbrainz.org/1/popularity/top-recordings-for-artist/{UUID(mbid)}",
+            f"https://api.listenbrainz.org/1/popularity/top-{resource}-for-artist/{UUID(mbid)}",
             headers={"Authorization": f"Token {token}", "User-Agent": "MusicAgent/0.1.0"}, timeout=10)
         response.raise_for_status()
-        return {str(UUID(r["recording_mbid"])): (int(r["total_user_count"]), int(r["total_listen_count"]))
+        return {str(UUID(r[field])): (int(r["total_user_count"]), int(r["total_listen_count"]))
                 for r in response.json()}
     except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
         reason = f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
-        print(f"ListenBrainz 不可用 ({reason})，改用发行与标签信息排序", file=sys.stderr)
+        if albums:
+            raise RuntimeError(f"ListenBrainz 专辑热度请求失败 ({reason})，请检查令牌或稍后重试") from None
+        print(f"ListenBrainz 不可用 ({reason})，保留原有曲目顺序", file=sys.stderr)
         return {}
+
+
+def popular(mbid, env_file):
+    return popularity(mbid, env_file)
 
 
 def select(rows, artist, originals, variants, popularity=None, explicit=False, preferred=None):

@@ -134,3 +134,116 @@ def test_choose_compatible_recording_before_counting_versions(db, tmp_path):
         "SELECT duration_ms, status FROM catalog.recordings r JOIN catalog.source_matches m "
         "ON r.id=m.recording_id WHERE title=%s ORDER BY duration_ms", (title,)
     ).fetchall() == [(295000, "confirmed"), (296000, "candidate"), (300000, "candidate")]
+
+
+def test_album_limit_keeps_shared_recording_and_all_discs(db, tmp_path):
+    from album_selection import STRATEGY, tracks
+    from probe_export import export_json
+
+    recording = dict(id=str(uuid4()), title="Older")
+    newer = export(tmp_path / "newer.json", "musicbrainz", [dict(recording, title="Newer")], day=2)
+    group = {"id": str(uuid4()), "title": "Album", "primary-type": "Album"}
+    discs = [{"position": i, "track-count": 1, "tracks": [
+        dict(id=str(uuid4()), title="Song", position=1, recording=recording)
+    ]} for i in (2, 1)]
+    detail = {"id": str(uuid4()), "title": "Album", "media": discs,
+              "artist-credit": [{"artist": dict(name="Artist", id=str(uuid4()))}]}
+    rows = list(tracks(detail, group))
+    assert [row["releases"][0]["media"][0]["position"] for row in rows] == [1, 2]
+    album = export_json("musicbrainz", {"strategy": STRATEGY}, [{}, {}], tmp_path / "album.json",
+                        raw_response={"recordings": rows})
+    run(db, [newer])
+    db.execute("UPDATE catalog.recordings SET fetched_at=now()+interval '1 day' WHERE mbid=%s",
+               (recording["id"],))
+    for _ in range(2):
+        run(db, [album], limit=1)
+        assert db.execute(
+            "SELECT r.title, count(*) FROM catalog.recordings r JOIN catalog.release_tracks t "
+            "ON t.recording_id=r.id WHERE r.mbid=%s GROUP BY r.title",
+            (recording["id"],)).fetchall() == [("Newer", 2)]
+    discs[0]["tracks"].clear()
+    with pytest.raises(RuntimeError, match="曲目不完整"):
+        list(tracks(detail, group))
+
+
+def test_chinese_album_match_preserves_version_and_credit(db, tmp_path):
+    from collect_catalog import Search, artist_names
+    artist = dict(id=str(uuid4()), name="G.E.M. 鄧紫棋")
+    rec = {"id": str(uuid4()), "title": "畫 (G.E.M.重生版)",
+           "artist-credit": [{"name": "G.E.M.", "artist": artist}]}
+    search = Search(rec["title"], "邓紫棋", artist_names(rec, "邓紫棋"))
+    assert search.keyword == "画 (G.E.M.重生版) 邓紫棋"
+    song = dict(originalId=str(uuid4().int), title="画（G.E.M.重生版）", artists=["G.E.M.邓紫棋"])
+    assert search.matches(song)
+    assert not search.matches(dict(song, title="画"))
+    assert not search.matches(dict(song, artists=["其他歌手"]))
+    run(db, [export(tmp_path / "mb.json", "musicbrainz", [rec])])
+    run(db, [export(tmp_path / "ncm.json", "netease", [song])], auto_confirm=True)
+    assert db.execute("SELECT r.title, m.status FROM catalog.source_matches m "
+                      "JOIN catalog.recordings r ON r.id=m.recording_id WHERE r.mbid=%s",
+                      (rec["id"],)).fetchone() == (rec["title"], "confirmed")
+
+
+def test_reset_removes_card_references_only(db):
+    from reset_catalog import reset_database
+    track = db.execute("INSERT INTO catalog.recordings(mbid,title,fetched_at) "
+                       "VALUES(uuidv7(),'Reset',now()) RETURNING id").fetchone()[0]
+    user = db.execute("INSERT INTO accounts.users(username,password_hash,display_name,queue_ids) "
+                      "VALUES(%s,'hash','user',ARRAY[%s]) RETURNING id", (str(uuid4()), track)).fetchone()[0]
+    db.execute("INSERT INTO accounts.playlists(user_id,name,track_ids) VALUES(%s,'list',ARRAY[%s])", (user, track))
+    db.execute("INSERT INTO accounts.likes(user_id,track_id) VALUES(%s,%s)", (user, track))
+    db.execute("INSERT INTO accounts.playback_events(user_id,track_id,action,position) VALUES(%s,%s,'play',0)", (user, track))
+    for apply in (False, True):
+        reset_database(db, apply)
+        assert db.execute("SELECT display_name, queue_ids FROM accounts.users WHERE id=%s",
+                          (user,)).fetchone() == ("user", [] if apply else [track])
+        for table in ("playlists", "likes", "playback_events"):
+            assert db.execute(f"SELECT count(*) FROM accounts.{table} WHERE user_id=%s",
+                              (user,)).fetchone()[0] == int(not apply)
+
+
+def test_directory_links_alias_and_disc_order(db, tmp_path, monkeypatch):
+    from app import catalog, main
+    from psycopg.rows import dict_row
+    from album_selection import STRATEGY, tracks
+    from probe_export import export_json
+
+    def identifier():
+        return str(uuid4())
+
+    def query(statement, params):
+        with db.cursor(row_factory=dict_row) as cursor:
+            return cursor.execute(catalog.CARDS + statement, params).fetchall()
+
+    monkeypatch.setattr(catalog, "query", query)
+    name = "BRÍET " + identifier()
+    alias = identifier()
+    artist = {"id": identifier(), "name": name, "type": "Person", "country": "IS",
+              "disambiguation": "Artist note", "aliases": [{"name": alias}]}
+    guest = {"id": identifier(), "name": "Guest"}
+    group = {"id": identifier(), "title": name, "primary-type": "Album",
+             "first-release-date": "2020", "disambiguation": "Album note"}
+    rec = {"id": identifier(), "title": "Shared", "artist-credit": [{"artist": guest}]}
+    detail = {"id": identifier(), "title": name, "artist-credit": [{"artist": artist}],
+              "media": [{"position": i, "track-count": 1, "tracks": [
+                  dict(id=identifier(), title=f"Disc {i}", position=1, recording=rec)
+              ]} for i in (2, 1)]}
+    batch = list(tracks(detail, group))
+    album_path = export_json("musicbrainz", {"strategy": STRATEGY}, [{}, {}], tmp_path / "album.json",
+                             raw_response={"recordings": batch})
+    run(db, [album_path])
+    found = main.directory(name.replace("Í", "I"))
+    assert {e.kind for e in found} == {"artist", "album"}
+    singer, = main.directory(alias)
+    assert singer.description == "Artist note" and singer.country == "IS"
+    page = main.directory_detail("artist", singer.id)
+    album, = page.related
+    assert album.description == "Album note" and album.date == "2020"
+    song, = page.tracks
+    assert song.release_id == album.id and song.artists[0].name == "Guest"
+    assert main.fetch_tracks(q=alias)[0].id == song.id
+    page = main.directory_detail("album", album.id)
+    assert page.related[0].id == singer.id
+    assert [t.disc for t in page.tracks] == [1, 2]
+    assert len({t.slot_id for t in page.tracks}) == 2
+    assert {t.id for t in page.tracks} == {song.id}

@@ -15,6 +15,7 @@ docker compose exec -T postgres pg_isready -U music -d music_agent
 docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\001_music_catalog.sql
 docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\002_accounts.sql
 docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\003_source_lyrics.sql
+docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\004_catalog_directory.sql
 docker compose exec -T postgres psql -X -U music -d music_agent < api\migrations\tests\catalog.sql
 ```
 
@@ -25,6 +26,9 @@ docker compose exec -T postgres psql -X -U music -d music_agent < api\migrations
 | [001 音乐目录](../api/migrations/001_music_catalog.sql) | `catalog` 保存艺人、别名、录音、署名、ISRC、标签、发行组、发行版、盘与曲目。`track_cards` 视图按录音展示，`source_tracks` 保存平台音源，`source_matches` 保存录音与音源的匹配决定 |
 | [002 账号](../api/migrations/002_accounts.sql) | `accounts` 保存用户、会话、收藏、播放事件和歌单。用户资料、偏好、队列存于 `users` |
 | [003 歌词](../api/migrations/003_source_lyrics.sql) | `catalog.source_lyrics` 以音源 UUID 为主键，删除音源时级联删除缓存 |
+| [004 歌手和专辑](../api/migrations/004_catalog_directory.sql) | 保存艺人类型、国家或地区、首发日期及说明。`catalog.artist_tracks` 汇总歌曲和发行署名，`catalog.directory` 提供歌手、专辑目录 |
+
+升级后可对旧 MusicBrainz 快照重新执行[导入](CATALOG_IMPORT.md#预演与提交)，补齐缺失的说明字段。无需清库或重新采集。
 
 曲库使用站内 UUID。MusicBrainz 实体通过 MBID 去重，平台音源通过 `(provider, original_id)` 去重。录音可对应多个音源，一个音源最多确认给一条录音。时长单位为毫秒，抓取时间包含时区。
 

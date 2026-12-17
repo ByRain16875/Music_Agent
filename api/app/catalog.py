@@ -34,7 +34,11 @@ WITH sources AS (
            coalesce(a.state='playable', false) AS playable,
            coalesce(a.state, 'unmatched') AS availability,
            coalesce(c.cover_url, 'https://coverartarchive.org/release/' || e.mbid || '/front-250') AS cover_url,
-           'https://coverartarchive.org/release-group/' || e_group.mbid || '/front-250' AS cover_fallback
+           'https://coverartarchive.org/release-group/' || e_group.mbid || '/front-250' AS cover_fallback,
+           c.release_id,
+           (SELECT jsonb_agg(jsonb_build_object('id', a.artist_id, 'name', a.credited_name,
+                     'join', a.join_phrase) ORDER BY a.position)
+            FROM catalog.recording_artists a WHERE a.recording_id=c.id) AS artists
     FROM catalog.track_cards c
     LEFT JOIN availability a ON a.recording_id=c.id
     LEFT JOIN catalog.releases e ON e.id=c.release_id
@@ -43,7 +47,7 @@ WITH sources AS (
     SELECT id, title, (SELECT string_agg(a->>'name', ' / ')
                        FROM jsonb_array_elements(artist_credits) a),
            album->>'name', duration_ms, 'netease', playable,
-           CASE WHEN playable THEN 'playable' ELSE 'unavailable' END, album->>'cover_url', NULL
+           CASE WHEN playable THEN 'playable' ELSE 'unavailable' END, album->>'cover_url', NULL, NULL, NULL
     FROM sources WHERE recording_id IS NULL
 )
 """
@@ -64,7 +68,51 @@ def query(statement, params):
         raise HTTPException(503, "音乐库连接失败，请检查 PostgreSQL 和 catalog 迁移") from None
 
 
-def cards(*, ids=None, q="", artist="", album="", playable_only=False, limit=50, offset=0):
+MATCHES = """
+, matched AS (
+    SELECT d.*, CASE WHEN catalog.search_key(d.name)=catalog.search_key(%(q)s) THEN 0
+                     WHEN starts_with(catalog.search_key(d.name),catalog.search_key(%(q)s)) THEN 1 ELSE 2 END AS priority
+    FROM catalog.directory d
+    WHERE strpos(catalog.search_key(d.name),catalog.search_key(%(q)s))>0
+       OR (d.kind='artist' AND (
+            EXISTS (SELECT FROM catalog.artist_aliases a WHERE a.artist_id=d.id
+                    AND strpos(catalog.search_key(a.name),catalog.search_key(%(q)s))>0)
+            OR EXISTS (SELECT FROM catalog.recording_artists a WHERE a.artist_id=d.id
+                    AND strpos(catalog.search_key(a.credited_name),catalog.search_key(%(q)s))>0)))
+       OR (d.kind='album' AND EXISTS (SELECT FROM catalog.releases e
+            WHERE e.id=d.id AND strpos(catalog.search_key(e.title),catalog.search_key(%(q)s))>0))
+)
+"""
+
+
+def directory(q):
+    if not q.strip():
+        return []
+    return query(MATCHES + """SELECT * FROM matched ORDER BY priority, total DESC, name, id LIMIT 12""",
+                 {"q": q.strip()})
+
+
+def entry(kind, key):
+    result = query("SELECT * FROM catalog.directory WHERE kind=%s AND id=%s", (kind, key))
+    if not result:
+        raise HTTPException(404, "曲库中找不到该歌手或专辑")
+    return result[0]
+
+
+def related(kind, key):
+    if kind == "artist":
+        return query("""SELECT d.* FROM catalog.directory d WHERE d.kind='album' AND (
+            EXISTS (SELECT FROM catalog.release_artists a WHERE a.release_id=d.id AND a.artist_id=%s)
+            OR EXISTS (SELECT FROM catalog.media m JOIN catalog.release_tracks t ON t.medium_id=m.id
+                JOIN catalog.recording_artists a ON a.recording_id=t.recording_id
+                WHERE m.release_id=d.id AND a.artist_id=%s))
+            ORDER BY d.date DESC NULLS LAST, d.name""", (key, key))
+    return query("""SELECT d.* FROM catalog.release_artists a
+        JOIN catalog.directory d ON d.kind='artist' AND d.id=a.artist_id
+        WHERE a.release_id=%s ORDER BY a.position""", (key,))
+
+
+def cards(*, ids=None, artist_id=None, release_id=None, q="", artist="", album="", playable_only=False, limit=50, offset=0):
     if ids is not None:
         if not ids:
             return []
@@ -74,13 +122,29 @@ def cards(*, ids=None, q="", artist="", album="", playable_only=False, limit=50,
             raise HTTPException(404, "歌曲不存在") from None
         return query("SELECT c.* FROM unnest(%s::uuid[]) WITH ORDINALITY k(id,n) "
                      "JOIN cards c ON c.id=k.id ORDER BY k.n", (keys,))
-    return query("""
+    if release_id:
+        return query("""SELECT c.*, t.id AS slot_id, m.position AS disc, t.position AS position,
+                t.title AS slot_title
+            FROM catalog.media m JOIN catalog.release_tracks t ON t.medium_id=m.id
+            JOIN cards c ON c.id=t.recording_id WHERE m.release_id=%s
+            ORDER BY m.position, t.position, t.id""", (release_id,))
+    if artist_id:
+        return query("""SELECT c.* FROM catalog.artist_tracks t JOIN cards c ON c.id=t.recording_id
+            LEFT JOIN catalog.releases e ON e.id=c.release_id WHERE t.artist_id=%s
+            ORDER BY e.release_date DESC NULLS LAST,c.album,c.title,c.id""", (artist_id,))
+    search = """
+          AND (strpos(catalog.search_key(concat_ws(' ',title,artist,album)), catalog.search_key(%(q)s)) > 0
+            OR c.id IN (
+                SELECT t.recording_id FROM matched d JOIN catalog.artist_tracks t ON t.artist_id=d.id
+                    WHERE d.kind='artist'
+                UNION ALL
+                SELECT t.recording_id FROM matched d JOIN catalog.media m ON m.release_id=d.id
+                    JOIN catalog.release_tracks t ON t.medium_id=m.id WHERE d.kind='album'))
+    """ if q.strip() else ""
+    return query((MATCHES if search else "") + """
         SELECT c.* FROM cards c
         WHERE provider='musicbrainz' AND (NOT %(playable_only)s OR playable)
-          AND (strpos(lower(concat_ws(' ',title,artist,album)), lower(%(q)s)) > 0
-               OR EXISTS (SELECT FROM catalog.recording_artists ra
-                  JOIN catalog.artist_aliases aa ON aa.artist_id=ra.artist_id
-                  WHERE ra.recording_id=c.id AND strpos(lower(aa.name),lower(%(q)s))>0))
+    """ + search + """
           AND strpos(lower(coalesce(artist,'')),lower(%(artist)s))>0
           AND strpos(lower(coalesce(album,'')),lower(%(album)s))>0
         ORDER BY playable DESC, id DESC LIMIT %(limit)s OFFSET %(offset)s

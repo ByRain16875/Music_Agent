@@ -140,8 +140,23 @@ def response_json(output: str, stage: str):
     check_error(output, stage)
 
 
+class SongResponseError(RuntimeError):
+    """A search response cannot be safely marked as a completed search."""
+
+
 def songs_from(data) -> list[dict]:
     """Walk result envelopes, but never treat nested artist IDs as song IDs."""
+    page = data.get("data", data) if isinstance(data, dict) else None
+    if isinstance(page, dict) and "records" in page:
+        records = page["records"]
+        if records is None and str(page.get("total")) == "0":
+            return []
+        if not isinstance(records, list):
+            raise SongResponseError("网易云搜索返回的 records 不是数组")
+        if any(not isinstance(row, dict) or not row.get("originalId")
+               or not (row.get("name") or row.get("songName")) for row in records):
+            raise SongResponseError("网易云搜索 records 中存在缺少歌曲 ID 或歌名的条目")
+        data = records
     if data == []:
         return []
     stack = [data]
@@ -174,7 +189,7 @@ def songs_from(data) -> list[dict]:
                 empty |= any(item.get(k) == [] for k in ("songs", "data", "list", "result", "songList"))
                 stack.extend(reversed(list(item.values())))
     if not songs and not empty:
-        raise RuntimeError("没有解析到歌曲，请检查登录状态、接口权限及 ncm-cli 的 JSON 输出格式")
+        raise SongResponseError("无法识别网易云歌曲列表，请检查 ncm-cli 搜索响应格式")
     return songs
 
 

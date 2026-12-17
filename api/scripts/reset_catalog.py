@@ -1,4 +1,4 @@
-"""Preview or permanently reset only the local Music Agent catalog and JSON exports."""
+"""Reset the local catalog, personal music references and exported snapshots."""
 import argparse
 import os
 from pathlib import Path
@@ -30,9 +30,25 @@ def exports():
     return files
 
 
+def reset_database(db, apply):
+    db.execute("SET LOCAL lock_timeout = '5s'")
+    db.execute("SELECT pg_advisory_xact_lock(hashtext('music_agent.catalog'))")
+    db.execute("SELECT pg_advisory_xact_lock(hashtext('music_agent.accounts'))")
+    tables = [sql.Identifier("catalog", name) for name in TABLES]
+    tables.extend(sql.Identifier("accounts", name) for name in ("playlists", "likes", "playback_events"))
+    for table in tables:
+        count = db.execute(sql.SQL("SELECT count(*) FROM {}").format(table)).fetchone()[0]
+        print(table.as_string(db), count)
+    queues = db.execute("SELECT count(*) FROM accounts.users WHERE cardinality(queue_ids)>0").fetchone()[0]
+    print("有保存队列的账号", queues)
+    if apply:
+        db.execute(sql.SQL("TRUNCATE TABLE {} RESTART IDENTITY RESTRICT").format(sql.SQL(", ").join(tables)))
+        db.execute("UPDATE accounts.users SET queue_ids='{}' WHERE cardinality(queue_ids)>0")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--apply", action="store_true", help="永久清空本地曲库及导出 JSON")
+    parser.add_argument("--apply", action="store_true", help="永久清空曲库、所有用户歌单、收藏、播放历史、队列和导出 JSON")
     args = parser.parse_args()
     files = exports()
     print(f"{EXPORTS}  共 {len(files)} 个 JSON，{sum(p.stat().st_size for p in files)} 字节")
@@ -48,16 +64,10 @@ def main():
         if db.info.hostaddr not in {"127.0.0.1", "::1"} or db.info.port != 5432 or db.info.dbname != "music_agent":
             raise SystemExit("实际连接目标不符，已取消")
         print(f"{db.info.host}:{db.info.port}/{db.info.dbname}  catalog 业务表 {len(TABLES)} 张")
-        db.execute("SET LOCAL lock_timeout = '5s'")
-        db.execute("SELECT pg_advisory_xact_lock(hashtext('music_agent.catalog'))")
-        tables = [sql.Identifier("catalog", name) for name in TABLES]
-        for name, table in zip(TABLES, tables):
-            count = db.execute(sql.SQL("SELECT count(*) FROM {}").format(table)).fetchone()[0]
-            print(name, count)
+        reset_database(db, args.apply)
         if not args.apply:
             print("仅预览，未删除数据")
             return
-        db.execute(sql.SQL("TRUNCATE TABLE {} RESTART IDENTITY RESTRICT").format(sql.SQL(", ").join(tables)))
     print("数据库已清空，正在删除导出 JSON")
     for file in files:
         if file.resolve() != file or file.is_symlink():

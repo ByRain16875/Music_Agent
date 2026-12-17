@@ -23,7 +23,8 @@ if __package__:
 else:
     from probe_export import EXPORT_DIR, export_json
 
-URL = "https://musicbrainz.org/ws/2/recording/"
+BASE = "https://musicbrainz.org/ws/2/"
+URL = BASE + "recording/"
 USER_AGENT = "MusicAgent/0.1.0 (3210929616@qq.com)"
 
 
@@ -40,7 +41,7 @@ def retry_after(value: str) -> float:
         return 0
 
 
-def request(params: dict, interval: float, retries: int) -> httpx.Response:
+def request(params: dict, interval: float, retries: int, url: str = URL) -> httpx.Response:
     # Serialize requests across shells. Only a timestamp lives in this local file.
     EXPORT_DIR.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(EXPORT_DIR / ".musicbrainz.sqlite3", timeout=90)) as db:
@@ -58,7 +59,7 @@ def request(params: dict, interval: float, retries: int) -> httpx.Response:
                 failure = None
                 try:
                     response = httpx.get(
-                        URL, params=params, timeout=httpx.Timeout(30, connect=10),
+                        url, params=params, timeout=httpx.Timeout(30, connect=10),
                         headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
                     )
                 except httpx.RequestError as exc:

@@ -14,14 +14,47 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 if __package__:
+    from .album_selection import STRATEGY, prefix
+    from .music_names import local_names, match_key, simplified
     from .probe_export import album_cover, public_entity
 else:
+    from album_selection import STRATEGY, prefix
+    from music_names import local_names, match_key, simplified
     from probe_export import album_cover, public_entity
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def description(item):
+    return item.get("description") or item.get("annotation") or item.get("disambiguation") or None
+
+
+def fill_directory(db, recordings):
+    """Fill missing fields in existing catalogs without replaying matches or timestamps."""
+    artists, groups = {}, {}
+    for item in recordings:
+        for obj in (item, *(item.get("releases") or [])):
+            for credit in obj.get("artist-credit") or []:
+                a = credit["artist"]
+                artists.setdefault(a["id"], (a.get("type"), a.get("country"), description(a), a["id"]))
+            g = obj.get("release-group")
+            if g:
+                groups.setdefault(g["id"], (g.get("first-release-date") or None, description(g), g["id"]))
+    with db.cursor() as cur:
+        cur.executemany("""UPDATE catalog.artists SET artist_type=coalesce(artist_type,%s),
+            country=coalesce(country,%s), description=coalesce(description,%s)
+            WHERE mbid=%s AND (artist_type IS NULL OR country IS NULL OR description IS NULL)""",
+                        artists.values())
+        cur.executemany("""UPDATE catalog.release_groups SET first_release_date=coalesce(first_release_date,%s),
+            description=coalesce(description,%s) WHERE mbid=%s AND (first_release_date IS NULL OR description IS NULL)""",
+                        groups.values())
+
+
 def snapshot(path):
+    return read_batch(path, None)[:3]
+
+
+def read_batch(path, limit):
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     stamp = datetime.fromisoformat(data["fetched_at"])
     if stamp.tzinfo is None:
@@ -35,7 +68,9 @@ def snapshot(path):
         raise ValueError("仅支持 musicbrainz 和 netease")
     if not isinstance(rows, list) or len(rows) != data["count"]:
         raise ValueError("count 与实际记录数不符")
-    return stamp, provider, rows
+    album = provider == "musicbrainz" and data.get("query", {}).get("strategy") == STRATEGY
+    selected = prefix(rows, limit) if album else rows[:limit]
+    return stamp, provider, selected, len(rows), album
 
 
 def isrc(value):
@@ -89,12 +124,21 @@ class Importer:
     def credits(self, kind, parent_id, item):
         for pos, credit in enumerate(item.get("artist-credit") or [], 1):
             artist = credit["artist"]
+            names = local_names(credit)
+            names.add(simplified(artist["name"]))
+            names.discard(artist["name"])
+            if names:
+                aliases = artist.get("aliases") or []
+                names.difference_update(a["name"] for a in aliases)
+                artist = dict(artist, aliases=aliases + [{"name": name} for name in sorted(names)])
             # Search pages often repeat the same artist and dozens of aliases per release.
             cached = self.artists.get(artist["id"])
             if cached and cached[0] == artist:
                 aid = cached[1]
             else:
                 aid = self.put("artists", {"mbid": artist["id"]}, name=artist["name"],
+                               artist_type=artist.get("type"), country=artist.get("country"),
+                               description=description(artist),
                                sort_name=artist.get("sort-name"))
                 for alias in artist.get("aliases") or []:
                     self.put("artist_aliases", {"artist_id": aid, "name": alias["name"],
@@ -110,6 +154,7 @@ class Importer:
         gid = None
         if group:
             gid = self.put("release_groups", {"mbid": group["id"]}, title=group["title"],
+                           first_release_date=group.get("first-release-date") or None, description=description(group),
                            primary_type=group.get("primary-type"),
                            secondary_types=group.get("secondary-types") or None)
         eid = self.put("releases", {"mbid": item["id"]}, title=item["title"], group_id=gid,
@@ -130,12 +175,22 @@ class Importer:
                          recording_id=rid, position=pos, number=track.get("number"),
                          title=track["title"], duration_ms=track.get("length"))
 
-    def musicbrainz(self, item, stamp):
+    def musicbrainz(self, item, stamp, album=False):
         rid = self.put("recordings", {"mbid": item["id"]}, title=item["title"],
                        duration_ms=item.get("length"), first_release_date=item.get("first-release-date") or None,
                        disambiguation=item.get("disambiguation"), is_video=item.get("video"),
                        fetched_at=stamp)
         if rid is None:
+            # A shared recording may already be newer, yet this track is missing.
+            if album:
+                release = item["releases"][0]
+                track = release["media"][0]["track"][0]
+                missing = self.db.execute(
+                    "SELECT id FROM catalog.recordings WHERE mbid=%s AND NOT EXISTS "
+                    "(SELECT FROM catalog.release_tracks WHERE mbid=%s)",
+                    (item["id"], track["id"])).fetchone()
+                if missing:
+                    self.release(missing[0], release)
             self.skipped += 1
             return
         self.recordings.add(rid)
@@ -172,9 +227,25 @@ class Importer:
         if not self.recordings and not self.sources:
             return 0
         params = dict(r=list(self.recordings), s=list(self.sources), auto=auto_confirm)
+        # Both sides can arrive in separate imports. Convert distinct CJK labels once,
+        # including existing rows, without changing display titles or artist credits.
+        labels = self.db.execute("""
+            SELECT DISTINCT label FROM (
+                SELECT title FROM catalog.recordings
+                UNION ALL SELECT title FROM catalog.source_tracks
+                UNION ALL SELECT name FROM catalog.artists
+                UNION ALL SELECT name FROM catalog.artist_aliases
+                UNION ALL SELECT credited_name FROM catalog.recording_artists
+                UNION ALL SELECT c->>'name' FROM catalog.source_tracks,
+                    LATERAL jsonb_array_elements(artist_credits) c
+            ) AS names(label) WHERE label ~ '[㐀-鿿]'
+        """)
+        params["labels"] = Jsonb({label: match_key(label) for (label,) in labels})
+
         def normalized(expression):
-            return sql.SQL("lower(trim(regexp_replace(translate(normalize({}, NFKC), "
-                           "'’', chr(39)), '[[:space:]]+', ' ', 'g')))").format(sql.SQL(expression))
+            return sql.SQL("coalesce(%(labels)s::jsonb ->> ({0}), "
+                           "replace(lower(trim(regexp_replace(translate(normalize({0}, NFKC), "
+                           "'’', chr(39)), '[[:space:]]+', ' ', 'g'))), ' (', '('))").format(sql.SQL(expression))
 
         statement = sql.SQL("""
             WITH affected AS (
@@ -258,16 +329,20 @@ def run(db, paths, limit=None, auto_confirm=False):
     batch = []
     for path in paths:
         try:
-            batch.append((snapshot(path), path))
-        except (ValueError, KeyError, TypeError, OSError) as exc:
+            batch.append((read_batch(path, limit), path))
+        except (ValueError, KeyError, IndexError, TypeError, OSError) as exc:
             raise ValueError(f"{path.name} 文件读取或结构错误 ({type(exc).__name__})") from exc
-    for (stamp, provider, rows), path in sorted(batch, key=lambda pair: pair[0][0], reverse=True):
-        selected = rows[:limit]
-        print(f"{path.name}  {provider}  {len(selected)}/{len(rows)}")
+    for (stamp, provider, selected, total, album), path in sorted(batch, key=lambda pair: pair[0][0], reverse=True):
+        print(f"{path.name}  {provider}  {len(selected)}/{total}")
+        if provider == "musicbrainz":
+            try:
+                fill_directory(db, selected)
+            except (KeyError, TypeError, AttributeError, psycopg.Error) as exc:
+                raise ValueError(f"{path.name} 艺人或专辑信息无效 ({type(exc).__name__})") from exc
         for index, row in enumerate(selected, 1):
             try:
                 if provider == "musicbrainz":
-                    importer.musicbrainz(row, stamp)
+                    importer.musicbrainz(row, stamp, album)
                 else:
                     importer.netease(row, stamp)
             except (ValueError, KeyError, TypeError, AttributeError, psycopg.Error) as exc:
@@ -276,8 +351,8 @@ def run(db, paths, limit=None, auto_confirm=False):
     counts = len(importer.recordings), len(importer.sources), importer.skipped
     if auto_confirm:
         # Re-evaluate even previously imported snapshots using the latest database values.
-        mbids = [r["id"] for (_, p, rows), _ in batch if p == "musicbrainz" for r in rows[:limit]]
-        originals = [str(r["originalId"]) for (_, p, rows), _ in batch if p == "netease" for r in rows[:limit]]
+        mbids = [r["id"] for (_, p, rows, _, _), _ in batch if p == "musicbrainz" for r in rows]
+        originals = [str(r["originalId"]) for (_, p, rows, _, _), _ in batch if p == "netease" for r in rows]
         importer.recordings.update(row[0] for row in db.execute(
             "SELECT id FROM catalog.recordings WHERE mbid=ANY(%s::uuid[])", (mbids,)))
         importer.sources.update(row[0] for row in db.execute(
@@ -289,7 +364,7 @@ def run(db, paths, limit=None, auto_confirm=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", nargs="+", type=Path, help="JSON 文件或目录（不递归）")
-    parser.add_argument("--limit", type=int, help="每个文件只导入前 N 条")
+    parser.add_argument("--limit", type=int, help="每个文件导入前 N 条，专辑快照补齐末张专辑")
     parser.add_argument("--auto-confirm", action="store_true", help="自动确认本批可见且唯一的可靠音源")
     parser.add_argument("--apply", action="store_true", help="提交到数据库，默认预演后回滚")
     args = parser.parse_args()

@@ -13,25 +13,76 @@ from import_catalog import snapshot
 from app import main, player, accounts
 
 
+def album_api(monkeypatch, sizes, failure=None):
+    calls = []
+    groups = [{"id": str(i), "title": str(i), "primary-type": "Album",
+               "first-release-date": str(2025-i)} for i in range(len(sizes))]
+    groups.insert(0, {"id": "live", "title": "Live", "primary-type": "Album",
+                      "first-release-date": "2026", "secondary-types": ["Live"]})
+
+    def request(params, interval, retries, url):
+        path = url.removeprefix(collector.mb.BASE)
+        calls.append(path)
+        req = httpx.Request("GET", url)
+        if path == "artist":
+            data = {"artists": [{"id": "a", "name": "A"}]}
+        elif path == "release-group":
+            assert params["artist"] == "a"
+            data = {"release-group-count": len(groups), "release-groups": groups}
+        elif path == "release":
+            i = params["release-group"]
+            data = {"release-count": 2, "releases": [
+                dict(id="extra", title="Deluxe", status="Official"),
+                dict(id=i, title=i, status="Official")]}
+        else:
+            if failure and calls.count(path) == 1:
+                return httpx.Response(failure, request=req)
+            i = int(path.split("/")[1])
+            tracks = [{"id": f"t{i}-{j}", "title": f"song{j}", "position": j+1,
+                       "recording": {"id": f"r{i}-{j}", "title": f"song{j}"}}
+                      for j in range(sizes[i])]
+            data = {"id": str(i), "title": str(i), "artist-credit": [{"artist": {"name": "A", "id": "a"}}],
+                    "media": [{"position": 1, "track-count": len(tracks), "tracks": tracks}]}
+        return httpx.Response(200, json=data, request=req)
+
+    monkeypatch.setattr(collector.mb, "request", request)
+    monkeypatch.setattr(collector.ranking, "popular", lambda *_: {})
+    return calls
+
+
 def test_batch_resume(tmp_path, monkeypatch):
     csv = tmp_path / "artists.csv"
     csv.write_text("artist,title\nA,\nA,\n", encoding="utf-8")
     args = SimpleNamespace(per_artist=10, artist=[], csv=csv, out=tmp_path, pages=2, limit=1, interval=3, netease=1,
                            originals=2, variants=1, from_mb=None, netease_batch=20)
-    search = Mock(side_effect=[
-        {"count": 2, "recordings": [{"id": str(i), "title": f"song{i}"}]} for i in range(2)
-    ])
+    calls = album_api(monkeypatch, [2, 3])
+    args.variants = 0
+    args.album_target = 1
     cli = Mock(side_effect=[{"songs": [{"name": f"song{i}", "originalId": i+1,
                                        "artists": [{"name": "A"}]}]} for i in range(2)])
-    monkeypatch.setattr(collector.mb, "search_query", search)
     monkeypatch.setattr(collector.ncm, "client", lambda: cli)
     monkeypatch.setattr(collector.ncm, "logged_in", lambda _: True)
     for _ in range(3):
         assert collector.collect(args) == 0
-    assert [c.args[2] for c in search.call_args_list] == [0, 1]
+    assert calls == ["artist", "release-group", "release", "release/0"]
     assert cli.call_count == 2
     assert sorted(snapshot(p)[1] for p in tmp_path.glob("*.json")) == [
         "musicbrainz", "netease", "netease"]
+
+
+def test_album_backfill_uses_whole_last_album(tmp_path, monkeypatch):
+    import sys
+    calls = album_api(monkeypatch, [4, 8, 2])
+    monkeypatch.setattr(sys, "argv", ["collect", "--artist", "A", "--per-artist", "11", "--out", str(tmp_path)])
+    assert collector.main() == 0
+    assert calls.count("release") == 2
+    queued = []
+    monkeypatch.setattr(collector, "collect_sources", lambda _, searches: queued.extend(searches))
+    monkeypatch.setattr(sys, "argv", ["collect", "--from-mb", str(tmp_path), "--netease", "20",
+                                      "--limit", "5", "--out", str(tmp_path / "backfill")])
+    assert collector.main() == 0
+    assert len(queued) == 12
+    assert calls.count("release") == 2
 
 
 def test_player_flow(monkeypatch):
@@ -155,6 +206,26 @@ def test_batches_deduplicate_flush_after_error_and_resume(tmp_path, monkeypatch)
     assert sorted(k for p in files for k in json.loads(p.read_text())["query"]["keywords"]) == ["A " + x for x in "abcde"]
 
 
+def test_empty_records_resume_and_retry_malformed_song(tmp_path, monkeypatch, capsys):
+    import json
+    args = SimpleNamespace(out=tmp_path, netease=3, netease_batch=20, interval=0)
+    searches = [collector.Search(title, "BRÍET") for title in ("Gröf", "Millikafli 2", "Draumurinn")]
+    empty = {"code": 200, "data": {"records": [], "total": 0}}
+    malformed = {"code": 200, "data": {"records": [{"artists": [{"originalId": 5, "name": "BRÍET"}]}]}}
+    song = {"originalId": 12, "name": "Draumurinn", "artists": [{"name": "BRÍET"}]}
+    cli = Mock(side_effect=[empty, malformed, {"code": 200, "data": {"records": [song]}}, empty])
+    monkeypatch.setattr(collector.ncm, "client", lambda: cli)
+    monkeypatch.setattr(collector.ncm, "logged_in", lambda _: True)
+    with pytest.raises(RuntimeError, match="1 个搜索词"):
+        collector.collect_sources(args, searches)
+    assert "Millikafli 2 BRÍET" in capsys.readouterr().err
+    data = json.loads(next(tmp_path.glob("*.json")).read_text(encoding="utf-8"))
+    assert data["query"]["matched_ids"] == {"Gröf BRÍET": [], "Draumurinn BRÍET": ["12"]}
+    collector.collect_sources(args, searches)
+    assert cli.call_count == 4
+    assert "Millikafli 2 BRÍET" in cli.call_args.args
+
+
 def test_rank_versions_and_distinct_artists():
     def row(i, name, artist="A"):
         return {"id": str(i), "title": name, "artist-credit": [{"artist": {"id": artist}}]}
@@ -166,14 +237,17 @@ def test_rank_versions_and_distinct_artists():
     assert collector.ranking.family(row(9,"Don't Panic (feat. A)"))[1] is False
 
 
-def test_leaders_outside_first_page(tmp_path, monkeypatch):
-    def lookup(query, *args):
-        key = "top" if query == "rid:top" else "other"
-        return {"count": 1, "recordings": [{"id": key, "title": key}]}
-    monkeypatch.setattr(collector.mb, "search_query", lookup)
-    monkeypatch.setattr(collector.ranking, "popular", lambda *_: {"top": (500, 2000)})
-    args = SimpleNamespace(per_artist=10, out=tmp_path, pages=1, limit=1, interval=3, originals=2, variants=1)
-    assert collector.collect_artist(args, "A", "")[0]["id"] == "top"
+def test_artist_limit_finishes_album(tmp_path, monkeypatch):
+    import sys
+    calls = album_api(monkeypatch, [17, 20, 16, 11])
+    monkeypatch.setattr(sys, "argv", ["collect", "--artist", "A", "--limit", "50", "--out", str(tmp_path)])
+    assert collector.main() == 0
+    rows = snapshot(next(tmp_path.glob("*.json")))[2]
+    assert len(rows) == 53
+    assert rows[-1]["id"] == "r2-15"
+    assert calls.count("release") == 3
+    assert len(collector.album_selection.prefix(rows, 17)) == 17
+    assert len(collector.album_selection.prefix(rows, 18)) == 37
 
 
 def test_hot_play_needs_only_one_cli_command(monkeypatch):
@@ -209,26 +283,66 @@ def test_disk_cover_cache(tmp_path, monkeypatch):
 
 
 
+def test_album_sort_cache_and_complete_tracks(tmp_path, monkeypatch):
+    import sys
+    import json
+    album_api(monkeypatch, [2, 3, 4])
+    stats = Mock(return_value={"0": (5, 20), "1": (90, 500), "2": (100, 350), "live": (999, 999)})
+    monkeypatch.setattr(collector.ranking, "popularity", stats)
+    for mode in ("newest", "popular", "balanced", "popular"):
+        monkeypatch.setattr(sys, "argv", ["collect", "--artist", "A", "--sort", mode,
+                                          "--limit", "1", "--out", str(tmp_path)])
+        assert collector.main() == 0
+    assert stats.call_count == 2
+    files = [json.loads(p.read_text(encoding="utf8")) for p in tmp_path.glob("*.json")]
+    assert len(files) == 3
+    assert {d["query"].get("sort", "newest"): d["count"] for d in files} == {
+        "newest": 2, "popular": 4, "balanced": 3}
+
+
+def test_album_stats_require_token_and_use_group_id(tmp_path, monkeypatch):
+    artist = "8da127cc-c432-418f-b356-ef36210d82ac"
+    group = "378fe5ec-3270-48d1-a91c-2cb58ba656c4"
+    env = tmp_path / "empty.env"
+    monkeypatch.delenv("LISTENBRAINZ_TOKEN", raising=False)
+    with pytest.raises(RuntimeError, match="LISTENBRAINZ_TOKEN"):
+        collector.ranking.popularity(artist, env, albums=True)
+    monkeypatch.setenv("LISTENBRAINZ_TOKEN", "test")
+    get = Mock(return_value=httpx.Response(200, request=httpx.Request("GET", "https://example.org"),
+               json=[dict(release_group_mbid=group, total_user_count=12, total_listen_count=35)]))
+    monkeypatch.setattr(collector.ranking.httpx, "get", get)
+    assert collector.ranking.popularity(artist, env, albums=True) == {group: (12, 35)}
+    assert get.call_args.args[0].endswith("top-release-groups-for-artist/" + artist)
+
+
+def test_soundtrack_and_missing_stats(capsys):
+    groups = [{"id": "a", "first-release-date": "2022", "secondary-types": ["Soundtrack"]},
+              {"id": "b", "first-release-date": "2024"}, {"id": "c"}]
+    assert not collector.album_selection.alternate(groups[0])
+    ordered = collector.album_selection.ordered
+    assert ordered(groups, "popular", {"a": (5, 20), "b": (5, 10)}) == groups
+    assert [g["id"] for g in ordered(groups, "balanced", {})] == ["b", "a", "c"]
+    assert "没有听众统计" in capsys.readouterr().err
+
+
 def test_resume_failed_page(tmp_path, monkeypatch, capsys):
     args = SimpleNamespace(per_artist=10, out=tmp_path, pages=2, limit=1, interval=5, retries=2,
                            originals=2, variants=1)
-    def result(i):
-        return {"count": 2, "recordings": [{"id": str(i), "title": f"Song {i}"}]}
-
-    error = httpx.HTTPStatusError("busy", request=httpx.Request("GET", collector.mb.URL),
-                                  response=httpx.Response(503))
-    search = Mock(side_effect=[result(1), error, result(2)])
-    monkeypatch.setattr(collector.mb, "search_query", search)
-    monkeypatch.setattr(collector.ranking, "popular", lambda *_: {})
-    with pytest.raises(RuntimeError, match="正式专辑 2/2.*HTTP 503"):
-        collector.collect_artist(args, "Coldplay", "")
+    args.variants = 0
+    args.album_target = 2
+    args.sort = "popular"
+    stats = Mock(return_value={"0": (100, 300)})
+    monkeypatch.setattr(collector.ranking, "popularity", stats)
+    calls = album_api(monkeypatch, [2], failure=503)
+    with pytest.raises(RuntimeError, match="release/0.*HTTP 503"):
+        collector.collect_artist(args, "A", "")
     assert len(list(tmp_path.glob("*.partial"))) == 1
     assert not list(tmp_path.glob("*.json"))
     args.interval = 10
-    rows = collector.collect_artist(args, "Coldplay", "")
+    rows = collector.collect_artist(args, "A", "")
     assert len(rows) == 2
-    assert [call.args[2] for call in search.call_args_list] == [0, 1, 1]
-    assert search.call_args.args[-2:] == (10, 2)
+    assert calls == ["artist", "release-group", "release", "release/0", "release/0"]
+    assert stats.call_count == 1
     assert "复用已完成页" in capsys.readouterr().err
     assert not list(tmp_path.glob("*.partial"))
     assert len(list(tmp_path.glob("*.json"))) == 1
@@ -248,14 +362,14 @@ def test_filter_search_hits_and_visible_priority(tmp_path, monkeypatch):
     assert [r["originalId"] for r in rows] == ["8", "3", "4", "5", "6"]
 
 
-def test_artist_cap_and_live_release(monkeypatch):
-    args = SimpleNamespace(pages=1, limit=25, originals=1, variants=0, per_artist=10)
-    rows = [{"title": str(i), "id": str(i)} for i in range(20)]
-    rows[0]["releases"] = [{"release-group": {"secondary-types": ["Live"]}}]
-    rows[1]["artist-credit"] = [{"artist": {"name": "Other", "id": "other"}}]
-    monkeypatch.setattr(collector.ranking, "popular", lambda *_: {})
-    picked, _ = collector.fetch_recordings(args, "Coldplay", "", lambda *_: {"recordings": rows})
-    assert [r["id"] for r in picked] == [str(i) for i in range(2, 12)]
+def test_explicit_song_uses_recording_search(tmp_path, monkeypatch):
+    args = SimpleNamespace(pages=1, limit=25, originals=1, variants=0, per_artist=10, out=tmp_path, interval=3)
+    rows = [dict(title="Other", id="a"), dict(title="Rain", id="b")]
+    request = Mock(return_value=httpx.Response(200, json={"recordings": rows},
+                   request=httpx.Request("GET", collector.mb.URL)))
+    monkeypatch.setattr(collector.mb, "request", request)
+    assert collector.collect_artist(args, "A", "Rain") == rows[1:]
+    assert request.call_args.args[-1].endswith("/recording")
 
 
 def test_prefer_visible_before_cap(tmp_path):

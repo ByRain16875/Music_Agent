@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ChevronDown, Heart, ListEnd, ListMusic, ListPlus, Pause, Play, Repeat, Repeat1,
   SkipBack, SkipForward, SquarePlay, Trash2, Volume1, Volume2, VolumeX, X,
 } from 'lucide-react'
-import { musicApi, type Lyric, type Track } from './api'
+import { musicApi, type EntryRef, type Lyric, type Track } from './api'
 import { AlbumScene } from './AlbumScene'
 import './player.css'
 
@@ -13,6 +13,7 @@ const icons = { 单次播放: SquarePlay, 列表循环: Repeat, 单曲循环: Re
 const clock = (s: number) => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0')
 
 type Props = {
+  onVisit: (entry: EntryRef) => void
   current: Track | null; playing: boolean; status: string; busy: boolean; cover: ReactNode
   position: number; duration: number; preview: number | null
   onPreview: (value: number | null) => void; onSeek: (value: number) => void
@@ -70,7 +71,7 @@ function Queue({ queue, mode, busy, onEdit, onLike, close }: Props & { close: ()
     <p>{mode === '列表循环' ? '接下来播放' : mode === '单曲循环' ? '当前单曲循环 · 后续队列' : '单次播放 · 结束后停止'}</p>
     <div className="queue-scroll">
       {upcoming.length === 0 && <p>暂无后续歌曲</p>}
-      {upcoming.map((track, index) => <div key={track.id} className="queue-item">
+      {upcoming.map((track, index) => <div key={track.slot_id ?? index} className="queue-item">
         <small>{index + 1}</small>
         <div><strong>{track.title}</strong><small>{track.artist}</small></div>
         <button disabled={busy || !index} title="移到下一首" aria-label={'移到下一首 ' + track.title}
@@ -83,7 +84,8 @@ function Queue({ queue, mode, busy, onEdit, onLike, close }: Props & { close: ()
   </section>
 }
 
-function LyricsView({ track, lines, index, message, close, retry }: {
+function LyricsView({ track, lines, index, message, close, retry, onVisit }: {
+  onVisit: Props['onVisit']
   track: Track; lines: Lyric[]; index: number; message: string; close: () => void; retry: () => void
 }) {
   const container = useRef<HTMLDivElement>(null)
@@ -110,7 +112,13 @@ function LyricsView({ track, lines, index, message, close, retry }: {
   }, [index])
   return <section className="lyrics-view" aria-label="歌曲歌词">
     <button className="lyrics-close" aria-label="收起歌词" onClick={close}><ChevronDown /></button>
-    <header><h2>{track.title}</h2><p>{track.artist}　/　{track.album}</p></header>
+    <header><h2>{track.title}</h2><p>
+      {track.artists?.length ? track.artists.map((a, i) => <Fragment key={i}>
+        <button onClick={() => onVisit({kind: 'artist', id: a.id})}>{a.name}</button>{a.join}
+      </Fragment>) : track.artist}
+      {'　/　'}
+      {track.release_id ? <button onClick={() => onVisit({kind: 'album', id: track.release_id!})}>{track.album}</button> : track.album}
+    </p></header>
     <div className="lyrics-layout">
       <AlbumScene key={track.id} track={track} />
       {message ? <div className="lyrics-message">{message}
@@ -217,6 +225,7 @@ export function PlayerBar(props: Props) {
   const nextMode = modes[(modes.indexOf(mode) + 1) % modes.length]
   return <>
     {expanded && current && <LyricsView track={current} lines={lines} index={index}
+      onVisit={entry => { setExpanded(false); props.onVisit(entry) }}
       message={result?.message ?? '正在获取歌词…'} close={() => setExpanded(false)}
       retry={() => { setLyrics(undefined); setAttempt(n => n + 1) }} />}
     <footer className={expanded ? 'player-bar detail-bar' : 'player-bar'}>
