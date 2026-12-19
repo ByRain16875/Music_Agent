@@ -132,6 +132,6 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .track-actions .text-button { min-width: 30px; height: 34px; justify-content: center; }
 .queue-notice { position: fixed; z-index: 10; bottom: 105px; left: 50%; transform: translateX(-50%); max-width: 70vw; padding: 10px 16px; border-radius: 12px; color: #e8f27c; background: #23272f; box-shadow: 0 4px 20px #0005; font-size: 13px; pointer-events: none; }
 .track-actions .text-button:disabled { color: #505762; cursor: not-allowed; }
-.track-row { grid-template-columns: minmax(0, 1fr) 76px 40px 50px; }
+.track-row { grid-template-columns: minmax(0, 1fr) 118px 40px 50px; }
 .profile > div:nth-child(2) { min-width: 0; }
 .profile strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

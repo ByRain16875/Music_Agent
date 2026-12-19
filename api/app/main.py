@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import catalog, covers, lyrics
+from . import catalog, covers, lyrics, metadata
 from .accounts import database, desktop, owner, router, rows, user_scope
 from .player import Command, player
 
@@ -127,6 +127,7 @@ class DirectoryItem(BaseModel):
 
 class DirectoryDetail(BaseModel):
     item: DirectoryItem
+    info: metadata.MusicInfo
     related: list[DirectoryItem]
     tracks: list[Track]
 
@@ -200,6 +201,11 @@ def track(track_id: str) -> Track:
     return require_track(track_id)
 
 
+@private.get("/api/tracks/{track_id}/metadata")
+def track_metadata(track_id: UUID) -> metadata.MusicInfo:
+    return metadata.lookup("recording", track_id)
+
+
 @private.get("/api/recommendations", response_model=list[Track])
 def recommendations(limit: int = Query(default=20, ge=1, le=100)) -> list[Track]:
     return fetch_tracks(limit=limit, playable_only=True)
@@ -236,7 +242,7 @@ def directory_detail(kind: Literal["artist", "album"], key: UUID) -> DirectoryDe
             song.cover_url, song.cover_fallback = item.cover_url, item.cover_fallback
     else:
         songs = fetch_tracks(artist_id=key)
-    return DirectoryDetail(item=item, related=linked, tracks=songs)
+    return DirectoryDetail(item=item, info=metadata.lookup(kind, key), related=linked, tracks=songs)
 
 
 @private.get("/api/library/likes", response_model=list[Track])

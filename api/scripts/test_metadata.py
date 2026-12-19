@@ -83,17 +83,68 @@ def test_wikidata_authoritative_links_and_reverse_id(monkeypatch):
         return dict(type="wikidata", target="url", entity=dict(resource=url))
 
     data = dict(relations=[link("https://www.wikidata.org/wiki/Q123"), link("https://fake.org/wiki/Q456")])
-    assert meta.wikidata_id(data) == "Q123"
+    assert meta.wikidata_ids(data) == ["Q123"]
     data["relations"].append(link("https://www.wikidata.org/wiki/Q456"))
-    with pytest.raises(ValueError):
-        meta.wikidata_id(data)
+    assert meta.wikidata_ids(data) == ["Q123", "Q456"]
     response = {"entities": {"Q123": {"type": "item", "id": "Q123", "claims": {
         "P434": [{"mainsnak": {"snaktype": "value", "datavalue": {"value": str(uuid4())}}}],
         "P18": [{"rank": "deprecated"}], "P99999": [{}]}}}}
     monkeypatch.setattr(meta, "request", lambda *a, **kw: response)
     assert list(meta.wikidata(None, ["Q123"])["Q123"]["claims"]) == ["P434"]
+    assert not job.fetch(None, None, "wikidata", "artist", {"test": ["Q123"]}, ["test"])
+
+
+def test_redirect_and_ambiguous_wikidata_links(monkeypatch):
+    def item(qid, value):
+        claim = {"mainsnak": {"snaktype": "value", "datavalue": {"value": value}}}
+        return {"id": qid, "type": "item", "claims": {"P436": [claim]}}
+
+    entities = {
+        "Q1": dict(item("Q2", "a"), redirects={"from": "Q1", "to": "Q2"}),
+        "Q3": item("Q3", "b"), "Q4": item("Q4", "other"), "Q5": item("Q6", "c"),
+    }
+    monkeypatch.setattr(meta, "request", lambda *a, **kw: {"entities": entities})
+    pending = {"a": ["Q1"], "b": ["Q3", "Q4"], "c": ["Q5"], "d": ["Q7"]}
+    results = job.fetch(None, None, "wikidata", "release_group", pending, list(pending))
+    assert set(results) == {"a", "b"}
+    assert results["a"]["id"] == "Q2" and results["a"]["source_qids"] == ["Q1"]
+    assert results["b"]["id"] == "Q3"
+    entities["Q4"] = item("Q4", "b")
+    assert not job.fetch(None, None, "wikidata", "release_group", pending, ["b"])
+    entities["Q1"]["claims"] = {}
+    assert not job.fetch(None, None, "wikidata", "release_group", pending, ["a"])
+
+
+def test_acousticbrainz_negative_class_and_mbid(tmp_path):
+    import probe_acousticbrainz as ab
+
+    key = uuid4()
+    sample = {"metadata": {"tags": {"musicbrainz_recordingid": [str(key)]}},
+              "highlevel": {"mood_sad": {"all": {"not_sad": .94, "sad": .06},
+                                          "probability": .94, "value": "not_sad"}}}
+    path = tmp_path / f"{key}-0.json"
+    path.write_text(json.dumps(sample))
+    assert ab.extract(path)["scores"] == {"sad": .06}
+    (tmp_path / f"{key}-1.json").write_text(json.dumps(sample))
+    assert ab.coverage(tmp_path, {key})["verified_matches"] == 1
+    sample["metadata"]["tags"]["musicbrainz_recordingid"] = [str(uuid4())]
+    path.write_text(json.dumps(sample))
     with pytest.raises(ValueError):
-        job.fetch(None, None, "wikidata", "artist", {"test": "Q123"}, ["test"])
+        ab.extract(path)
+
+
+def test_album_candidates_require_unique_evidence(monkeypatch):
+    from app import metadata
+
+    first = dict(name="Twicetagram", hits=13, total=13, linked=False)
+    other = dict(first, name="Merry & Happy")
+    items = [other, first]
+    monkeypatch.setattr(metadata.catalog, "query", lambda *args: items)
+    assert metadata.album_details(uuid4(), "twicetagram") == first
+    items.append(dict(first))
+    assert not metadata.album_details(uuid4(), "twicetagram")
+    first["linked"] = True
+    assert metadata.album_details(uuid4(), "twicetagram") is first
 
 
 def test_snapshot_latest_alias_and_preview_only(tmp_path, monkeypatch):
@@ -180,3 +231,24 @@ def test_netease_plan_requires_confirmed_and_skips_cached(db):
     assert not job.plan(db, "netease", "album", args)
     assert db.execute("SELECT description FROM catalog.source_album_details WHERE source_id=%s",
                       (src,)).fetchall() == [{"description": "intro"}]
+
+
+def test_track_info_prefers_direct_evidence_and_latest_measured_counts(db, monkeypatch):
+    from app import main, catalog
+
+    monkeypatch.setattr(catalog, "query", lambda q, args: db.execute(catalog.CARDS + q, args).fetchall())
+    mbid = str(uuid4())
+    rid = db.execute("INSERT INTO catalog.recordings(mbid,title,fetched_at) VALUES(%s,'Track',now()) "
+                     "RETURNING id", (mbid,)).fetchone()["id"]
+    now = datetime.now(timezone.utc)
+    composer = {"target": "artist", "type": "composer", "entity": {"name": "Example"}}
+    data = {"tags": [{"name": "rock", "genre_mbid": str(uuid4()), "votes": 3}],
+            "aliases": [{"name": "TRACK"}, {"name": "曲名"}],
+            "relations": [{"target": "work", "credits": [composer, composer]}]}
+    job.save(db, "musicbrainz", "recording", mbid, data, now)
+    job.save(db, "popularity", "recording", mbid, dict(listens=0, listeners=0), now)
+    job.save(db, "popularity", "recording", mbid, dict(listens=None, listeners=None), now+timedelta(days=1))
+    info = main.track_metadata(rid)
+    assert info.genres == ["rock"] and info.aliases == ["曲名"]
+    assert info.credits == {"作曲": ["Example"]}
+    assert info.listens == 0 and info.stats_day == now.date()

@@ -40,7 +40,7 @@ python api\scripts\backfill_metadata.py --source wikidata --limit 10 --apply
 | listenbrainz | 每批最多 25 个 MBID。按录音取歌曲资料、艺人和标签，按发行组另查专辑标签，避免把别的发行版标签写到当前专辑。外部返回的发行版仅供参考                                                                                          |
 | popularity   | 每批最多 25 个 MBID，支持 recording、artist、release_group。按 ID 对齐响应，保留空计数。数据来自 ListenBrainz 全站样本                                                                                                       |
 | musicbrainz  | 逐实体查询，复用现有跨进程限速和重试。艺人活动时间、地区、成员关系，发行组类型和流派，发行版厂牌、条码、文字语言，录音别名、ISRC、表演者和作品创作关系。发行版文字语言不能直接当演唱语言                                     |
-| wikidata     | 从 MusicBrainz 的 Wikidata 关系提取唯一 QID。若有对应反向 MBID，检查 P434、P436、P4404 或 P5813。采集中英日韩名称与简述、别名、站点链接、部分非弃用声明及常见分类的可读名称。P18 只存文件名，使用图片前单查授权              |
+| wikidata     | 从 MusicBrainz 取得候选 QID，核对反向 MBID。采集中英日韩名称与简述、别名、站点链接、部分非弃用声明及常见分类的可读名称。P18 只存文件名，使用图片前单查授权 |
 | netease      | 只调用官方 `album get --descFlag true`。按平台数字 ID 和加密 ID 双重核验，保存专辑名、语言、公司、可空流派、译名、别名、简介、长介绍、发行毫秒时间、公开艺人署名和封面。过滤 subed、extMap，不读取用户收听、收藏或个性化推荐 |
 
 网易云默认沿用项目的专用授权目录。若已在系统默认 CLI 中验证专辑接口，可显式指定 `--default-cli` 使用该配置，脚本不会自动切换。示例中的 `--album-id` 为数字原始 ID，加密 ID 从已确认音源取得。首次使用任选一种预演。
@@ -77,7 +77,30 @@ SELECT m.kind,m.mbid,m.data->>'id' AS qid,m.data#>>'{labels,zh-hans,value}' AS z
 FROM catalog.entity_metadata m WHERE m.provider='wikidata';
 ```
 
-`catalog.source_album_details` 通过音源内的两个专辑 ID 动态关联网易云专辑。只有确认了版本关系才可把平台资料展示为某个发行版的描述。补采脚本本身不切换前端数据源。
+## Wikidata 身份校验
+
+艺人、发行组、录音、发行版依次核对 P434、P436、P4404、P5813。单个直接链接允许缺少反向属性，反向 ID 矛盾时不写入。有重定向时校验 API 返回的来源和目标，并要求反向 MBID 一致。多个链接只接受唯一反向匹配的实体。缺失或冲突项单独列出，其他有效项仍能提交。返回非零状态时查看输出的 MBID 和候选 QID，核对后按 `--kind` 和 `--mbid` 重试。
+
+例如 JIHYO 的 Q23012146 重定向到 Q22774055，保存的 `data.source_qids` 保留原始候选，`data.id` 保存实际实体。发行组 twicetagram 的两个候选中只有 Q42129371 反向指向本组，Q44501916 对应另一发行组。缓存按原始候选集合判断，复核上游变更时可加 `--force`。
+
+## 客户端展示
+
+歌手和专辑详情读取本地简介、流派、听众和累计收听次数。专辑统计采用发行组口径。网易云专辑仅从已确认的音源匹配中选取，优先使用唯一的 MusicBrainz 发行版直链。缺少直链时仅接受同名且命中至少两条不同录音、超过该发行版录音半数的唯一候选。此回退属于推断，不能证明版次完全相同。来源不明时回退到 Wikidata 或原目录说明。
+
+歌曲列表和歌词页的“歌曲资料”按钮按需读取录音别名、首次发行、创作署名、直接流派及 ListenBrainz 最近一次有数据的统计。艺人或发行组风格不会作为单曲事实展示。缺失字段隐藏。展示无需联网抓取。
+
+## AcousticBrainz 只读探测
+
+激活后端虚拟环境后，在项目根目录的 CMD 中执行，将示例路径替换为解压位置。
+
+```cmd
+python api\scripts\probe_acousticbrainz.py "D:\archive\highlevel\00\0\00000baf-9215-483a-8900-93756eaf1cfc-0.json"
+python api\scripts\probe_acousticbrainz.py "D:\archive\highlevel"
+```
+
+单文件模式离线读取 `highlevel.mood_*.all` 的正类分数。顶层 `probability` 对应获胜类别，例如 `not_sad`，不能直接作悲伤分。不同分类器的分数无需加总为 1，也不等同于愉悦度和唤醒度。highlevel 示例没有 BPM，速度应另查 lowlevel 的 `rhythm.bpm`。
+
+目录模式按标准文件名中的录音 MBID 与数据库求交集，仅解析命中文件，核对内部 `metadata.tags.musicbrainz_recordingid` 和分数。当前样本 100,000 份 JSON，88,816 个不同录音 ID，与本地 350 条录音交集为 0。此结果仅适用于样本，完整归档覆盖率待测。
 
 ## 隔离库验证记录
 

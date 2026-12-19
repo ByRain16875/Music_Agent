@@ -38,6 +38,8 @@ The music catalog requires PostgreSQL 18 and DATABASE_URL. Apply migrations 001�
 
 - `GET /api/home`, `/api/recommendations`, `/api/search`
 - `GET /api/tracks`, `/api/tracks/{id}`
+- `GET /api/tracks/{id}/metadata` returns recording aliases, credits, direct genres, first release and ListenBrainz statistics. Requires a signed-in account and a local recording UUID. Unknown recordings return 404.
+- `GET /api/directory/{kind}/{key}` includes `info` for artists and albums. See [metadata sources and matching](../docs/METADATA_BACKFILL.md#客户端展示). Both metadata lookups require migration 005.
 - `GET /api/library/likes`, `POST|DELETE /api/library/likes/{id}`, `/api/library/recent`, `/api/library/local`, `/api/library/downloads`
 - `GET|PUT /api/playback/queue`, `POST /api/playback/events`, `POST /api/playback/control`
 - `GET|POST|PATCH|DELETE /api/playlists` and playlist track/import/export routes

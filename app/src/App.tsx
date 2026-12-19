@@ -1,5 +1,6 @@
 import { PlayerBar, type Mode } from './PlayerBar'
 import { DirectoryPage, Entries } from './Directory'
+import { TrackInfoButton } from './MusicInfo'
 import { Access } from './Access'
 import { useEffect, useEffectEvent, useMemo, useState, type ReactNode } from 'react'
 import { Album, Bot, Compass, Download, Heart, Home, Library, ListEnd, ListMusic, MessageCircle, LogOut, Play, Plus, Search, Settings, SkipForward, Sparkles } from 'lucide-react'
@@ -416,6 +417,7 @@ function TrackList({ tracks, current, playing, onSelect, onLike, onAdd, onRemove
         <span className="track-album">{track.album}</span>
       </button>
       <div className="track-actions">
+        <TrackInfoButton track={track} />
         {onAppend && <button className="text-button" title={!track.playable ? sourceLabels[track.availability]
           : sameTrack(current, track) ? '当前歌曲' : '加入播放队列末尾'}
           aria-label={`加入播放队列末尾 ${track.title}`} disabled={queueBusy || !track.playable || sameTrack(current, track)}

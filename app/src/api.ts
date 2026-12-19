@@ -28,7 +28,13 @@ export type Entry = EntryRef & {
   date: string | null; artist: string | null; total: number
   cover_url: string | null; cover_fallback: string | null
 }
-export type Detail = { item: Entry; related: Entry[]; tracks: Track[] }
+export type MusicInfo = {
+  genres: string[]; genre_source: string | null; aliases: string[]; credits: Record<string, string[]>
+  description: string | null; description_source: string | null
+  language: string | null; company: string | null; first_release: string | null
+  listeners: number | null; listens: number | null; stats_day: string | null
+}
+export type Detail = { item: Entry; related: Entry[]; tracks: Track[]; info?: MusicInfo }
 
 export type Lyric = { ms: number | null; text: string; translation: string | null; romanization?: string }
 export type PlayerState = { status: string; position: number; duration?: number; volume?: number; ended?: boolean }
@@ -64,6 +70,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const musicApi = {
+  metadata: (id: string, signal: AbortSignal) => request<MusicInfo>(`/api/tracks/${id}/metadata`, {signal}),
   directory: (q: string) => request<Entry[]>('/api/directory?q=' + encodeURIComponent(q)),
   detail: ({ kind, id }: EntryRef) => request<Detail>(`/api/directory/${kind}/${id}`),
   authenticate: (register: boolean, username: string, password: string) =>

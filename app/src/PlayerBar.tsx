@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { musicApi, type EntryRef, type Lyric, type Track } from './api'
 import { AlbumScene } from './AlbumScene'
+import { TrackInfoButton } from './MusicInfo'
 import './player.css'
 
 const modes = ['单次播放', '列表循环', '单曲循环'] as const
@@ -118,6 +119,7 @@ function LyricsView({ track, lines, index, message, close, retry, onVisit }: {
       </Fragment>) : track.artist}
       {'　/　'}
       {track.release_id ? <button onClick={() => onVisit({kind: 'album', id: track.release_id!})}>{track.album}</button> : track.album}
+      <TrackInfoButton track={track} />
     </p></header>
     <div className="lyrics-layout">
       <AlbumScene key={track.id} track={track} />

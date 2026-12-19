@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { ArrowLeft, ArrowUpRight, Disc3, Play } from 'lucide-react'
 import { coverUrl, type Detail, type Entry, type EntryRef } from './api'
+import { Genres, ListeningStats, Description } from './MusicInfo'
 import './directory.css'
 
 type Visit = (entry: EntryRef) => void
@@ -30,7 +31,7 @@ const categoryNames: Record<string, string> = { Group: '组合', Person: '个人
 export function DirectoryPage({ detail, visit, back, play, disabled, children }: {
   detail: Detail; visit: Visit; back: () => void; play: () => void; disabled: boolean; children: ReactNode
 }) {
-  const {item, related, tracks} = detail
+  const {item, related, tracks, info} = detail
   const artist = item.kind === 'artist'
   const playable = tracks.filter(t => t.playable).length
   const category = item.category?.split(' + ').map(c => categoryNames[c] ?? c).join(' · ')
@@ -43,13 +44,15 @@ export function DirectoryPage({ detail, visit, back, play, disabled, children }:
         <h1>{item.name}</h1>
         {!artist && <div className="album-by">{related.length ? related.map(a =>
           <button key={a.id} onClick={() => visit(a)}>{a.name}</button>) : item.artist}</div>}
-        <small>{[category, item.date, item.country, item.total + ' 首', playable + ' 首可播放'].filter(Boolean).join(' · ')}</small>
-        {item.description && <p>{item.description}</p>}
+        <small>{[category, item.date, item.country, info?.language, info?.company, item.total + ' 首', playable + ' 首可播放'].filter(Boolean).join(' · ')}</small>
+        {info && <><Genres info={info} /><ListeningStats info={info} album={!artist} /></>}
         <button className="primary-button" disabled={disabled || !playable} onClick={play}>
           <Play size={14} fill="currentColor" />播放可用歌曲
         </button>
       </div>
     </header>
+    <Description key={item.id} text={info?.description || item.description}
+      source={info?.description_source || 'MusicBrainz'} title={artist ? '歌手简介' : '专辑介绍'} />
     {artist && related.length > 0 && <><h2>相关专辑</h2><Entries items={related} visit={visit} /></>}
     <h2>{artist ? '全部歌曲' : '专辑曲目'}</h2>
     {children}

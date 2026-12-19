@@ -70,7 +70,8 @@ def plan(db, source, kind, args):
         return {k: r["encrypted"] for k, r in pairs.items() if args.force or not r["fetched_at"]}
 
     rows = db.execute(f"""
-        SELECT e.mbid::text AS key, m.data->>'id' AS qid, m.fetched_at, b.data AS mb,
+        SELECT e.mbid::text AS key, m.data->>'id' AS qid,m.data->'source_qids' AS source_qids,
+               m.fetched_at, b.data AS mb,
           EXISTS(SELECT FROM catalog.listenbrainz_popularity p
             WHERE p.kind=%(kind)s AND p.mbid=e.mbid AND p.day=(now() AT TIME ZONE 'UTC')::date) AS today
         FROM catalog.{TABLES[kind]} e
@@ -87,10 +88,10 @@ def plan(db, source, kind, args):
         aux = None
         done = row["fetched_at"] is not None
         if source == "wikidata":
-            aux = providers.wikidata_id(row["mb"] or {})
+            aux = providers.wikidata_ids(row["mb"] or {})
             if not aux:
                 continue
-            done = row["qid"] == aux
+            done = (row["source_qids"] or [row["qid"]]) == aux
         if source == "mb_snapshot":
             if key not in saved:
                 continue
@@ -145,15 +146,19 @@ def fetch(client, run, source, kind, pending, keys):
     if source == "netease":
         return {k: providers.netease(run, k, pending[k]) for k in keys}
     if source == "wikidata":
-        docs = providers.wikidata(client, [pending[k] for k in keys])
+        ids = sorted({qid for k in keys for qid in pending[k]})
+        docs = {}
+        for start in range(0, len(ids), 50):
+            if start:
+                time.sleep(1)
+            docs.update(providers.wikidata(client, ids[start:start + 50]))
         result = {}
         for key in keys:
-            doc = docs[pending[key]]
-            # A missing reverse link is common. A contradictory one needs review.
-            prop = {"artist": "P434", "release_group": "P436", "recording": "P4404", "release": "P5813"}[kind]
-            reverse = doc["claims"].get(prop)
-            if reverse and key not in reverse:
-                raise ValueError("Wikidata 返回不同的 MBID，请复核")
+            doc = providers.resolve_wikidata(kind, key, pending[key], docs)
+            if doc is None:
+                print(f"{kind} {key} 候选 {','.join(pending[key])} 缺失或反向 MBID 无法唯一匹配，"
+                      "已跳过，请复核", file=sys.stderr)
+                continue
             result[key] = doc
         return result
     if source == "listenbrainz":
@@ -186,6 +191,7 @@ def execute(db, client, args, kind):
                     for key, data in results.items():
                         when = pending[key][0] if source == "mb_snapshot" else stamp
                         save(db, source, kind, key, data, when)
+            failed += len(batch) - len(results)
             for data in results.values():
                 counts.update(k for k, v in data.items() if v is not None and v not in ([], {}, ""))
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, psycopg.Error) as exc:

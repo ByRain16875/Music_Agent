@@ -99,7 +99,7 @@ def musicbrainz(kind, key):
     return data
 
 
-def wikidata_id(data):
+def wikidata_ids(data):
     ids = set()
     for link in data.get("relations", []):
         if link.get("type") == "wikidata" and link.get("target") == "url":
@@ -107,9 +107,7 @@ def wikidata_id(data):
                                  link["entity"].get("resource", ""))
             if match:
                 ids.add(match[1])
-    if len(ids) > 1:
-        raise ValueError("多个 Wikidata 实体，请复核")
-    return next(iter(ids), None)
+    return sorted(ids)
 
 
 def request(client, url, *, params=None, body=None):
@@ -138,10 +136,14 @@ def wikidata(client, qids):
     })
     entities = result["entities"]
     output = {}
-    for qid in qids:
-        obj = entities[qid]
-        if obj.get("id") != qid or "missing" in obj or obj.get("type") != "item":
-            raise ValueError("Wikidata 实体不匹配")
+    for qid in sorted(set(qids)):
+        obj = entities.get(qid) or {}
+        canonical = obj.get("id")
+        if "missing" in obj or obj.get("type") != "item" or not isinstance(obj.get("claims"), dict):
+            continue
+        if canonical != qid and (not re.fullmatch(r"Q[1-9]\d*", canonical or "")
+                                 or obj.get("redirects") != {"from": qid, "to": canonical}):
+            continue
         data = select(obj, "id labels descriptions aliases sitelinks")
         claims = {}
         for prop, statements in obj["claims"].items():
@@ -174,6 +176,22 @@ def wikidata(client, qids):
     for qid, ids in refs.items():
         output[qid]["claim_labels"] = {key: labels[key] for key in ids if key in labels}
     return output
+
+
+def resolve_wikidata(kind, mbid, qids, docs):
+    """Require an unambiguous reverse match for redirects or multiple links."""
+    prop = {"artist": "P434", "release_group": "P436", "recording": "P4404", "release": "P5813"}[kind]
+    matches = {}
+    for qid in qids:
+        doc = docs.get(qid)
+        if not doc:
+            continue
+        reverse = doc["claims"].get(prop, [])
+        if mbid in reverse or (not reverse and len(qids) == 1 and doc["id"] == qid):
+            matches[doc["id"]] = doc
+    if len(matches) != 1:
+        return None
+    return dict(next(iter(matches.values())), source_qids=qids)
 
 
 def listenbrainz(client, kind, ids):

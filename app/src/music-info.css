@@ -1,0 +1,36 @@
+.entry-hero > div { min-width: 0; overflow-wrap: anywhere; }
+.music-genres, .listen-stats, .music-description > div { display: flex; flex-wrap: wrap; align-items: center; }
+.music-genres { margin-top: 14px; gap: 6px; }
+.music-genres span {
+  border: 1px solid #d7e9c324; border-radius: 20px; padding: 4px 10px;
+  font-size: 12px; color: #d6e7cb; background: #adca9b0d; overflow-wrap: anywhere;
+}
+.listen-stats { margin-top: 15px; gap: 6px 16px; font-size: 12px; color: #aab6bf; font-variant-numeric: tabular-nums; }
+.listen-stats b { color: #e9edf0; font-size: 14px; }
+.listen-stats span:last-child, .music-description small, .music-dialog small { font-size: 11px; color: #96a3af; }
+.music-description { margin: -6px 0 30px; }
+.music-description > div { gap: 12px; }
+.music-description > div button { margin-left: auto; color: #e8f27c; font-size: 13px; }
+.music-description p {
+  color: #c3cbcf; font-size: 14px; line-height: 1.85; margin: 10px 0;
+  white-space: pre-line; overflow-wrap: anywhere; user-select: text;
+}
+.music-description .clamped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.lyrics-view header .track-info-button { vertical-align: middle; margin-left: 12px; background: transparent; }
+.music-dialog {
+  padding: 0; max-height: 78vh; width: min(490px, 90vw); overflow-wrap: anywhere;
+  background: linear-gradient(145deg,#223435,#191e24 45%); color: #f3f4f6;
+  border: 1px solid #364445; border-radius: 20px; box-shadow: 0 24px 70px #0007;
+}
+.music-dialog::backdrop { background: #07090dc2; }
+.music-dialog article { padding: 28px; }
+.music-dialog article > button { float: right; padding: 4px; }
+.music-dialog h2 { font-size: 25px; margin: 10px 0 4px; }
+.music-dialog p { color: #aab6bf; font-size: 13px; margin: 6px 0; }
+.music-dialog dl { margin: 22px 0 16px; user-select: text; }
+.music-dialog dl div {
+  display: grid; grid-template-columns: 76px 1fr; border-top: 1px solid #ffffff12;
+  padding: 10px 0; line-height: 1.6; font-size: 13px;
+}
+.music-dialog dt { color: #9daab5; }
+.music-dialog dd { margin: 0; }
