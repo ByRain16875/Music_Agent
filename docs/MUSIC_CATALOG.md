@@ -16,6 +16,7 @@ docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_age
 docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\002_accounts.sql
 docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\003_source_lyrics.sql
 docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\004_catalog_directory.sql
+docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\005_catalog_enrichment.sql
 docker compose exec -T postgres psql -X -U music -d music_agent < api\migrations\tests\catalog.sql
 ```
 
@@ -27,6 +28,7 @@ docker compose exec -T postgres psql -X -U music -d music_agent < api\migrations
 | [002 账号](../api/migrations/002_accounts.sql) | `accounts` 保存用户、会话、收藏、播放事件和歌单。用户资料、偏好、队列存于 `users` |
 | [003 歌词](../api/migrations/003_source_lyrics.sql) | `catalog.source_lyrics` 以音源 UUID 为主键，删除音源时级联删除缓存 |
 | [004 歌手和专辑](../api/migrations/004_catalog_directory.sql) | 保存艺人类型、国家或地区、首发日期及说明。`catalog.artist_tracks` 汇总歌曲和发行署名，`catalog.directory` 提供歌手、专辑目录 |
+| [005 音乐资料补采](../api/migrations/005_catalog_enrichment.sql) | 分来源实体资料、热度日快照、网易云专辑表和标签证据、别名、音源专辑关联视图。见[补采与验收](METADATA_BACKFILL.md) |
 
 升级后可对旧 MusicBrainz 快照重新执行[导入](CATALOG_IMPORT.md#预演与提交)，补齐缺失的说明字段。无需清库或重新采集。
 

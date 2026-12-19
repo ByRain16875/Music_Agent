@@ -8,7 +8,7 @@ call api\.venv\Scripts\activate.bat
 python -m uvicorn app.main:app --app-dir api --host 127.0.0.1 --port 8000
 ```
 
-The music catalog requires PostgreSQL 18 and DATABASE_URL. Apply migrations 001–004. The accounts schema persists user libraries, profile fields and preferences. Comments remain in memory. Run one local worker for desktop playback. See [batch collection and playback](../docs/CATALOG_IMPORT.md).
+The music catalog requires PostgreSQL 18 and DATABASE_URL. Apply migrations 001–005. See [metadata backfill](../docs/METADATA_BACKFILL.md) for enrichment jobs. The accounts schema persists user libraries, profile fields and preferences. Comments remain in memory. Run one local worker for desktop playback. See [batch collection and playback](../docs/CATALOG_IMPORT.md).
 
 ## 登录与本机授权
 

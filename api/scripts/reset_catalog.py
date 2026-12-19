@@ -14,6 +14,7 @@ TABLES = (
     "recording_tags", "recordings", "release_artists", "release_groups", "release_tracks",
     "releases", "source_lyrics", "source_matches", "source_tracks",
 )
+ENRICHMENT_TABLES = ("entity_metadata", "listenbrainz_popularity", "netease_albums")
 
 
 def exports():
@@ -35,6 +36,8 @@ def reset_database(db, apply):
     db.execute("SELECT pg_advisory_xact_lock(hashtext('music_agent.catalog'))")
     db.execute("SELECT pg_advisory_xact_lock(hashtext('music_agent.accounts'))")
     tables = [sql.Identifier("catalog", name) for name in TABLES]
+    if db.execute("SELECT FROM catalog.schema_migrations WHERE version=5").fetchone() is not None:
+        tables.extend(sql.Identifier("catalog", name) for name in ENRICHMENT_TABLES)
     tables.extend(sql.Identifier("accounts", name) for name in ("playlists", "likes", "playback_events"))
     for table in tables:
         count = db.execute(sql.SQL("SELECT count(*) FROM {}").format(table)).fetchone()[0]
@@ -63,7 +66,7 @@ def main():
     with psycopg.connect(url, connect_timeout=5) as db:
         if db.info.hostaddr not in {"127.0.0.1", "::1"} or db.info.port != 5432 or db.info.dbname != "music_agent":
             raise SystemExit("实际连接目标不符，已取消")
-        print(f"{db.info.host}:{db.info.port}/{db.info.dbname}  catalog 业务表 {len(TABLES)} 张")
+        print(f"{db.info.host}:{db.info.port}/{db.info.dbname}")
         reset_database(db, args.apply)
         if not args.apply:
             print("仅预览，未删除数据")
