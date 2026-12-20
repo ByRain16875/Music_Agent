@@ -1,0 +1,23 @@
+.entry-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(245px,1fr)); gap: 12px; margin-bottom: 30px; }
+.entry-grid button { display: flex; align-items: center; gap: 14px; min-width: 0; background: #191d24; border: 1px solid #292e38; border-radius: 13px; padding: 14px; text-align: left; transition: background .2s, border-color .2s; }
+.entry-grid button:hover { background: #20262a; border-color: #667450; }
+.entry-grid button > span:nth-child(2) { min-width: 0; flex: 1; }
+.entry-grid button > svg { color: #9ba6ae; }
+.entry-grid button:hover > svg { color: #e8f27c; }
+.entry-grid strong, .entry-grid small { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.entry-grid strong { font-size: 15px; margin-bottom: 6px; }
+.entry-grid small, .entry-hero small { color: #a4adb8; font-size: 12px; }
+.entry-art { width: 56px; aspect-ratio: 1; flex: none; border-radius: 8px; display: grid; place-items: center; overflow: hidden; color: #e5edbc; background: linear-gradient(135deg,#475b60,#20272d); }
+.entry-art.artist { border-radius: 50%; background: radial-gradient(circle at 30% 10%,#557268,#253735); font-size: 24px; font-weight: 800; }
+.entry-art img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.entry-hero { margin: 22px 0 34px; padding: 32px; border-radius: 18px; display: flex; align-items: center; gap: 32px; background: linear-gradient(115deg,#2a3547,#191e26 78%); }
+.entry-hero.artist { background: linear-gradient(115deg,#253f38,#171e21 78%); }
+.entry-hero .entry-art { width: 174px; font-size: 68px; box-shadow: 0 12px 30px #0004; }
+.entry-hero h1 { font-size: clamp(28px,3vw,44px); line-height: 1.2; margin: 7px 0 12px; overflow-wrap: anywhere; }
+.entry-hero p { color: #c3cbcf; margin: 12px 0 0; font-size: 14px; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
+.entry-hero .primary-button { display: flex; margin: 20px 0 0; }
+.entry-hero .primary-button:disabled { opacity: .5; cursor: not-allowed; }
+.album-by { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 9px; }
+.album-by button { font-size: 15px; background: none; padding: 0; color: #e8f27c; }
+.album-by button:hover { text-decoration: underline; }
+.directory-page h2, .directory-heading { margin: 24px 0 16px; font-size: 19px; }

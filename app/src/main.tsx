@@ -8,3 +8,7 @@ createRoot(document.getElementById('root')!).render(
     <App />
   </StrictMode>,
 )
+
+// Remote fonts should never delay the first render of the library.
+const fonts = document.querySelector<HTMLLinkElement>('link[rel=preload][as=style]')
+if (fonts) fonts.rel = 'stylesheet'
