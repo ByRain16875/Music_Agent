@@ -1,14 +1,14 @@
 # 音乐资料补采与验收
 
-[建表脚本](../api/migrations/005_catalog_enrichment.sql) · [补采入口](../api/scripts/backfill_metadata.py) · [接口适配与字段筛选](../api/scripts/music_metadata.py) · [调研和权限清单](MUSIC_ENRICHMENT_PLAN.md)
+[建表脚本](../api/sql/005_catalog_enrichment.sql) · [补采入口](../api/scripts/backfill_metadata.py) · [接口适配与字段筛选](../api/scripts/music_metadata.py) · [调研和权限清单](MUSIC_DATA_SOURCES.md)
 
 ## 首次使用
 
-在项目根目录的 Windows CMD 中执行。先按[数据库说明](MUSIC_CATALOG.md)准备已有 001–004 的库并导入曲库。确认 Compose 的目标库和后端 `DATABASE_URL` 相同。只需要升级一次，重复运行 005 不会清空数据。
+在项目根目录的 Windows CMD 中执行。先按[数据库说明](MUSIC_CATALOG.md)建表并导入基础曲库。已有[迁移包](MIGRATION.md)可跳过补采。
 
 ```cmd
 docker compose up -d postgres
-docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\005_catalog_enrichment.sql
+api\.venv\Scripts\python.exe api\migration\init_db.py
 call api\.venv\Scripts\activate.bat
 python api\scripts\backfill_metadata.py --source listenbrainz
 python api\scripts\backfill_metadata.py --source listenbrainz --kind recording --limit 3 --probe
@@ -98,9 +98,32 @@ python api\scripts\probe_acousticbrainz.py "D:\archive\highlevel\00\0\00000baf-9
 python api\scripts\probe_acousticbrainz.py "D:\archive\highlevel"
 ```
 
-单文件模式离线读取 `highlevel.mood_*.all` 的正类分数。顶层 `probability` 对应获胜类别，例如 `not_sad`，不能直接作悲伤分。不同分类器的分数无需加总为 1，也不等同于愉悦度和唤醒度。highlevel 示例没有 BPM，速度应另查 lowlevel 的 `rhythm.bpm`。
+### 两份归档样本的筛选依据
 
-目录模式按标准文件名中的录音 MBID 与数据库求交集，仅解析命中文件，核对内部 `metadata.tags.musicbrainz_recordingid` 和分数。当前样本 100,000 份 JSON，88,816 个不同录音 ID，与本地 350 条录音交集为 0。此结果仅适用于样本，完整归档覆盖率待测。
+两份样本都指向 In Extremo 的《Como Poden》，录音 MBID 为 `00000baf-9215-483a-8900-93756eaf1cfc`，提交编号 0，音频校验值一致，时长约 201.85 秒。以下是这对文件的字段分类，其他版本或提交可能缺项。样本用于确定哪些维度值得保留，生成脚本无需加载归档。
+
+| 分组 | 样本里包含的信息 | 取舍 |
+|---|---|---|
+| highlevel 情绪 | `mood_happy/sad/relaxed/aggressive/party`、`moods_mirex` 聚类 | 参考独立情绪分数，派对归入场景。聚类编号缺少直观释义，不直接展示 |
+| highlevel 节奏与人声 | `danceability`、`ismir04_rhythm`、`voice_instrumental`、`gender` | 保留律动感与人声突出度。舞种分类覆盖有限，声音性别分类不用于推断艺人身份 |
+| highlevel 音色与调性 | `mood_acoustic`、`mood_electronic`、`timbre` 明暗、`tonal_atonal` | 可用于后续音色相似检索。原声与电子可以并存，先不让文本模型标注 |
+| highlevel 流派 | `genre_dortmund/electronic/rosamerica/tzanetakis` 四套分类体系 | 口径不一致，沿用库内有来源的流派证据 |
+| rhythm 共 13 项 | BPM、两个速度峰及权重和离散度、节拍数量与位置、节拍响度与频带比例、起音率、可舞性 | 先标感知速度和律动。跑步配速、卡点或混音需要真实节拍分析 |
+| tonal 共 16 项 | 主音、大小调、调性强度、和弦分布与变化率、HPCP 音级特征、调音频率与偏差 | 保留给未来的和声检索与转场。小调无法单独决定悲伤程度 |
+| lowlevel 共 47 项 | 响度、动态复杂度、静音率、粗糙度与音高显著性、频谱能量和形态、过零率、Bark/ERB/Mel 频带、MFCC/GFCC 等统计量和向量 | 有匹配音频时可做相似检索。文本模型不生成这些数值，感知能量也不能代替响度 |
+| metadata | 音频属性、文件标签、分析工具和模型版本 | 用于核对录音、时长与分析来源，避免重复建档 |
+
+**读数示例**
+
+- 高层共 18 个分类器。放松、快乐、悲伤、激烈、派对的正类得分分别约为 0.809、0.457、0.066、0、0.007。取 `highlevel.mood_sad.all.sad`，获胜类别 `not_sad` 的 `probability` 为 0.934。各模型独立，不能将这些分数当作互斥分布或直接相减换算愉悦度。
+- 高层 `danceable` 约 0.9999，但派对分很低。纯器乐得分约 0.509，接近二分类边界，强行贴纯音乐标签容易误导。电子、原声、明亮分约 0.680、0、0.383。
+- 低层约 97 BPM，起音率约每秒 3.73 次，`rhythm.danceability` 约 1.348，和高层可舞分类分数量纲不同。估计为 A 小调，强度约 0.742。动态复杂度约 2.21，`average_loudness` 约 0.955，不能按 LUFS 解读。
+
+[2022 年样本](https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-sample-json-20220623/)在本机的高低层目录各有 100,000 份 JSON、88,816 个不同录音 MBID。分别按文件名与当前 350 条录音求交集，均命中 0 条。这个数字只反映样本。全量归档仍可能覆盖部分旧歌，后续可按发行年代和地区抽查，避免把历史样本当作新歌覆盖率。
+
+[归档检查脚本](../api/scripts/probe_acousticbrainz.py)接受单个高层或低层 JSON，离线读取关键字段。传入解压后的目录则连接曲库，按文件名求交集，仅解析命中的 JSON。
+
+当前项目采用[九项文本标注](SONG_PROFILES.md)。
 
 ## 隔离库验证记录
 

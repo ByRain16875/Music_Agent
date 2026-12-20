@@ -1,4 +1,4 @@
-"""Read one AcousticBrainz highlevel JSON or compare an extracted dump with the catalog."""
+"""Read a highlevel or lowlevel AcousticBrainz JSON, or check a dump against the catalog."""
 import argparse
 from collections import Counter
 import json
@@ -21,6 +21,22 @@ FILENAME = re.compile(r"([0-9a-fA-F-]{36})-\d+\.json")
 MOODS = ("happy", "sad", "relaxed", "aggressive", "party")
 
 
+def lowlevel(data):
+    rhythm, tonal, audio = data["rhythm"], data["tonal"], data["lowlevel"]
+    values = {
+        "bpm": rhythm["bpm"], "onset_rate": rhythm.get("onset_rate"),
+        "danceability_raw": rhythm.get("danceability"), "key_strength": tonal.get("key_strength"),
+        "dynamic_complexity": audio.get("dynamic_complexity"),
+        "average_loudness": audio.get("average_loudness"),
+    }
+    for value in values.values():
+        if value is not None and (type(value) not in (int, float) or not math.isfinite(value)):
+            raise ValueError("无效音频分析值")
+    if values["bpm"] is None or values["bpm"] <= 0:
+        raise ValueError("无效 BPM")
+    return dict(values, key=tonal.get("key_key"), scale=tonal.get("key_scale"))
+
+
 def extract(path):
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     tags = data["metadata"]["tags"]
@@ -31,6 +47,9 @@ def extract(path):
     name = FILENAME.fullmatch(path.name)
     if name and UUID(name[1]) != key:
         raise ValueError("文件名与录音 MBID 不一致")
+    identity = dict(recording_mbid=str(key), title=tags.get("title"), artist=tags.get("artist"))
+    if "lowlevel" in data:
+        return dict(identity, measurements=lowlevel(data), version=data["metadata"].get("version", {}))
     scores, versions = {}, {}
     for mood in MOODS:
         model = data["highlevel"].get("mood_" + mood)
@@ -44,8 +63,15 @@ def extract(path):
         versions[mood] = model.get("version", {}).get("models_essentia_git_sha")
     if not scores:
         raise ValueError("没有支持的情绪分类")
-    return dict(recording_mbid=str(key), title=tags.get("title"), artist=tags.get("artist"),
-                scores=scores, model_versions=versions)
+    classifiers = {}
+    for model, label in (("danceability", "danceable"), ("voice_instrumental", "instrumental"),
+                         ("timbre", "bright"), ("mood_acoustic", "acoustic"), ("mood_electronic", "electronic")):
+        if model in data["highlevel"]:
+            score = data["highlevel"][model]["all"][label]
+            if type(score) not in (float, int) or not 0 <= score <= 1:
+                raise ValueError("无效分类分数 " + label)
+            classifiers[label] = score
+    return dict(identity, scores=scores, classifiers=classifiers, model_versions=versions)
 
 
 def coverage(root, catalog_ids):
@@ -72,7 +98,7 @@ def coverage(root, catalog_ids):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("path", type=Path, help="highlevel 单个 JSON 或解压后的目录")
+    parser.add_argument("path", type=Path, help="highlevel 或 lowlevel 单个 JSON 或解压后的目录")
     args = parser.parse_args()
     try:
         if args.path.is_dir():
@@ -84,7 +110,7 @@ def main():
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
     except (OSError, ValueError, TypeError, AttributeError, KeyError, psycopg.Error, HTTPException) as exc:
-        print(f"检查失败 {type(exc).__name__}，请核对路径、highlevel 格式或数据库连接", file=sys.stderr)
+        print(f"检查失败 {type(exc).__name__}，请核对路径、归档格式或数据库连接", file=sys.stderr)
         return 1
 
 

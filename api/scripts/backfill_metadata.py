@@ -17,12 +17,12 @@ API = Path(__file__).resolve().parents[1]
 if __package__ and __package__.startswith("api."):
     from ..app import catalog
     from . import music_metadata as providers
-    from .import_catalog import snapshot
+    from .import_catalog import snapshot, snapshot_paths, row_stamp
 else:
     sys.path.insert(0, str(API))
     from app import catalog
     from scripts import music_metadata as providers
-    from scripts.import_catalog import snapshot
+    from scripts.import_catalog import snapshot, snapshot_paths, row_stamp
 
 TABLES = {"artist": "artists", "release_group": "release_groups",
           "recording": "recordings", "release": "releases"}
@@ -34,15 +34,18 @@ KINDS = {"musicbrainz": tuple(TABLES), "wikidata": tuple(TABLES),
 
 def saved_aliases(root):
     latest = {}
-    for path in sorted(root.rglob("musicbrainz_*.json")):
+    for path in snapshot_paths(root):
+        if not path.name.startswith("musicbrainz_"):
+            continue
         stamp, source, rows = snapshot(path)
         if source != "musicbrainz":
             continue
         for row in rows:
             key = str(UUID(row["id"]))
             names = [a for a in providers.aliases(row) if a["name"] != row.get("title")]
-            if names and (key not in latest or stamp > latest[key][0]):
-                latest[key] = (stamp, {"aliases": names})
+            observed = row_stamp(row, stamp)
+            if names and (key not in latest or observed > latest[key][0]):
+                latest[key] = (observed, {"aliases": names})
     return latest
 
 

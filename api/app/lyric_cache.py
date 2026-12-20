@@ -54,17 +54,21 @@ def fetch_and_store(db, source, run):
     if not any(values[k] for k in ("lyric", "txt_lyric", "no_lyric", "pure_music")):
         raise ValueError("没有有效歌词或明确的无歌词标记")
 
-    # Only save allowlisted fields. An unrelated response or a failed request
-    # must never overwrite an existing cache entry.
+    store(db, source["source_id"], values)
+    return values
+
+
+def store(db, source_id, values, fetched_at=None):
+    """Share the same column allowlist between live fetches and offline restores."""
     db.execute("""
         INSERT INTO catalog.source_lyrics
-            (source_id, lyric, trans_lyric, txt_lyric, roma_lyric, no_lyric, pure_music)
+            (source_id, lyric, trans_lyric, txt_lyric, roma_lyric, no_lyric, pure_music, fetched_at)
         VALUES (%(source_id)s, %(lyric)s, %(trans_lyric)s, %(txt_lyric)s,
-                %(roma_lyric)s, %(no_lyric)s, %(pure_music)s)
+                %(roma_lyric)s, %(no_lyric)s, %(pure_music)s, coalesce(%(stamp)s::timestamptz, now()))
         ON CONFLICT (source_id) DO UPDATE SET
             lyric=excluded.lyric, trans_lyric=excluded.trans_lyric,
             txt_lyric=excluded.txt_lyric, roma_lyric=excluded.roma_lyric,
             no_lyric=excluded.no_lyric, pure_music=excluded.pure_music,
             fetched_at=excluded.fetched_at
-    """, {**values, "source_id": source["source_id"]})
-    return values
+        WHERE %(stamp)s::timestamptz IS NULL OR catalog.source_lyrics.fetched_at < excluded.fetched_at
+    """, {**values, "source_id": source_id, "stamp": fetched_at})

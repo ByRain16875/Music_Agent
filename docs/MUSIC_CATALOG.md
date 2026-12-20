@@ -9,26 +9,24 @@ docker compose up -d postgres
 docker compose exec -T postgres pg_isready -U music -d music_agent
 ```
 
-按顺序执行迁移，已有数据库可补跑缺失版本。最后一条是自动回滚的曲库约束测试。
+运行一键建表脚本，最后一条是自动回滚的约束测试。如果已有同学生成的离线包，可直接执行[一键导入](MIGRATION.md)。
 
 ```cmd
-docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\001_music_catalog.sql
-docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\002_accounts.sql
-docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\003_source_lyrics.sql
-docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\004_catalog_directory.sql
-docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U music -d music_agent < api\migrations\005_catalog_enrichment.sql
-docker compose exec -T postgres psql -X -U music -d music_agent < api\migrations\tests\catalog.sql
+api\.venv\Scripts\python.exe api\migration\init_db.py
+docker compose exec -T postgres psql -X -U music -d music_agent < api\sql\tests\catalog.sql
 ```
 
 ## 数据结构
 
 | 迁移 | 用途 |
 |---|---|
-| [001 音乐目录](../api/migrations/001_music_catalog.sql) | `catalog` 保存艺人、别名、录音、署名、ISRC、标签、发行组、发行版、盘与曲目。`track_cards` 视图按录音展示，`source_tracks` 保存平台音源，`source_matches` 保存录音与音源的匹配决定 |
-| [002 账号](../api/migrations/002_accounts.sql) | `accounts` 保存用户、会话、收藏、播放事件和歌单。用户资料、偏好、队列存于 `users` |
-| [003 歌词](../api/migrations/003_source_lyrics.sql) | `catalog.source_lyrics` 以音源 UUID 为主键，删除音源时级联删除缓存 |
-| [004 歌手和专辑](../api/migrations/004_catalog_directory.sql) | 保存艺人类型、国家或地区、首发日期及说明。`catalog.artist_tracks` 汇总歌曲和发行署名，`catalog.directory` 提供歌手、专辑目录 |
-| [005 音乐资料补采](../api/migrations/005_catalog_enrichment.sql) | 分来源实体资料、热度日快照、网易云专辑表和标签证据、别名、音源专辑关联视图。见[补采与验收](METADATA_BACKFILL.md) |
+| [001 音乐目录](../api/sql/001_music_catalog.sql) | `catalog` 保存艺人、别名、录音、署名、ISRC、标签、发行组、发行版、盘与曲目。`track_cards` 视图按录音展示，`source_tracks` 保存平台音源，`source_matches` 保存录音与音源的匹配决定 |
+| [002 账号](../api/sql/002_accounts.sql) | `accounts` 保存用户、会话、收藏、播放事件和歌单。用户资料、偏好、队列存于 `users` |
+| [003 歌词](../api/sql/003_source_lyrics.sql) | `catalog.source_lyrics` 以音源 UUID 为主键，删除音源时级联删除缓存 |
+| [004 歌手和专辑](../api/sql/004_catalog_directory.sql) | 保存艺人类型、国家或地区、首发日期及说明。`catalog.artist_tracks` 汇总歌曲和发行署名，`catalog.directory` 提供歌手、专辑目录 |
+| [005 音乐资料补采](../api/sql/005_catalog_enrichment.sql) | 分来源实体资料、热度日快照、网易云专辑表和标签证据、别名、音源专辑关联视图。见[补采与验收](METADATA_BACKFILL.md) |
+| [006 录音听感与场景](../api/sql/006_recording_profiles.sql) | 可选。独立保存模型推断的录音属性，见[标注与离线导入](SONG_PROFILES.md) |
+| [007 歌词主题与标注依据](../api/sql/007_profile_evidence.sql) | 导入 scene-v2 时在 006 后执行，保留旧版资料并增加逐项来源和搜索引用 |
 
 升级后可对旧 MusicBrainz 快照重新执行[导入](CATALOG_IMPORT.md#预演与提交)，补齐缺失的说明字段。无需清库或重新采集。
 

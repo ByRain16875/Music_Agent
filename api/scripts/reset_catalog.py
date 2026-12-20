@@ -26,6 +26,9 @@ def exports():
     for entry in EXPORTS.rglob("*"):
         if entry.is_symlink() or entry.is_junction() or not entry.resolve().is_relative_to(EXPORTS):
             raise SystemExit("导出目录内存在链接或目录联接，已取消")
+        # Portable hand-off packages and paid annotations are independent backups.
+        if entry.relative_to(EXPORTS).parts[0] in {"catalog", "extra", "lyrics", "pics", "generated"}:
+            continue
         if entry.is_file() and entry.suffix.lower() == ".json":
             files.append(entry)
     return files
@@ -38,6 +41,8 @@ def reset_database(db, apply):
     tables = [sql.Identifier("catalog", name) for name in TABLES]
     if db.execute("SELECT FROM catalog.schema_migrations WHERE version=5").fetchone() is not None:
         tables.extend(sql.Identifier("catalog", name) for name in ENRICHMENT_TABLES)
+    if db.execute("SELECT FROM catalog.schema_migrations WHERE version=6").fetchone() is not None:
+        tables.append(sql.Identifier("catalog", "recording_profiles"))
     tables.extend(sql.Identifier("accounts", name) for name in ("playlists", "likes", "playback_events"))
     for table in tables:
         count = db.execute(sql.SQL("SELECT count(*) FROM {}").format(table)).fetchone()[0]
@@ -51,7 +56,7 @@ def reset_database(db, apply):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--apply", action="store_true", help="永久清空曲库、所有用户歌单、收藏、播放历史、队列和导出 JSON")
+    parser.add_argument("--apply", action="store_true", help="清空曲库和个人音乐库并删除采集快照，保留迁移包和生成结果")
     args = parser.parse_args()
     files = exports()
     print(f"{EXPORTS}  共 {len(files)} 个 JSON，{sum(p.stat().st_size for p in files)} 字节")

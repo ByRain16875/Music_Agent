@@ -23,6 +23,30 @@ else:
     from probe_export import album_cover, public_entity
 
 ROOT = Path(__file__).resolve().parents[2]
+EXPORTS = ROOT / "api" / "exports"
+PACKAGE_DIRS = {"catalog", "extra", "generated", "lyrics", "pics"}
+
+
+def snapshot_paths(root):
+    """Find original batches and portable base snapshots, never parsing lyrics or paid results."""
+    if not root.is_dir():
+        return [root]
+    paths = []
+    for directory, subdirs, files in os.walk(root):
+        if Path(directory) == root:
+            subdirs[:] = [d for d in subdirs if d not in PACKAGE_DIRS]
+        paths.extend(Path(directory) / name for name in files if name.endswith(".json"))
+    paths.extend((root / "catalog").glob("*.json"))
+    return sorted(paths)
+
+
+def row_stamp(row, stamp):
+    if "_catalog_fetched_at" not in row:
+        return stamp
+    original = datetime.fromisoformat(row["_catalog_fetched_at"])
+    if original.tzinfo is None:
+        raise ValueError("录音和音源的采集时间必须包含时区")
+    return original
 
 
 def description(item):
@@ -324,7 +348,7 @@ class Importer:
         return len(result) - confirmed
 
 
-def run(db, paths, limit=None, auto_confirm=False):
+def run(db, paths, limit=None, auto_confirm=False, *, match=True):
     importer = Importer(db)
     batch = []
     for path in paths:
@@ -342,9 +366,9 @@ def run(db, paths, limit=None, auto_confirm=False):
         for index, row in enumerate(selected, 1):
             try:
                 if provider == "musicbrainz":
-                    importer.musicbrainz(row, stamp, album)
+                    importer.musicbrainz(row, row_stamp(row, stamp), album)
                 else:
-                    importer.netease(row, stamp)
+                    importer.netease(row, row_stamp(row, stamp))
             except (ValueError, KeyError, TypeError, AttributeError, psycopg.Error) as exc:
                 detail = exc.sqlstate if isinstance(exc, psycopg.Error) else type(exc).__name__
                 raise ValueError(f"{path.name} 第 {index} 条导入失败 ({detail})") from exc
@@ -358,7 +382,7 @@ def run(db, paths, limit=None, auto_confirm=False):
         importer.sources.update(row[0] for row in db.execute(
             "SELECT id FROM catalog.source_tracks WHERE provider='netease' AND original_id=ANY(%s::text[])",
             (originals,)))
-    return *counts, importer.candidates(auto_confirm)
+    return *counts, importer.candidates(auto_confirm) if match else 0
 
 
 def main():

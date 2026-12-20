@@ -122,7 +122,7 @@ python api\scripts\backfill_lyrics.py --exports api\exports\batch01 --original-i
 python api\scripts\reset_catalog.py
 ```
 
-**以下命令不可撤销。** 仅在确认数据可丢弃时运行。它会在同一事务中清空本机 5432 端口 `music_agent` 的 14 张曲库业务表（包括审核和歌词缓存），以及**所有账号的歌单、收藏、播放历史和播放队列**。账号、资料、偏好和登录会话保留。事务提交后另行递归删除 `api\exports` 中全部 JSON，不生成备份。需要全新采集时换用新目录，避免复用旧的 `.partial` 文件。
+**以下命令不可撤销。** 仅在确认数据可丢弃时运行。它会在同一事务中清空本机 5432 端口 `music_agent` 的曲库业务表（包括审核和歌词缓存），以及**所有账号的歌单、收藏、播放历史和播放队列**。账号、资料、偏好和登录会话保留。事务提交后删除 `api\exports` 的原始采集 JSON。保留 `catalog`、`extra`、`lyrics`、`pics`、`generated` 和 ZIP。可事先[导出曲库](MIGRATION.md)，账号行为不在备份范围。需要全新采集时换用新目录，避免复用旧的 `.partial` 文件。
 
 ```cmd
 python api\scripts\reset_catalog.py --apply

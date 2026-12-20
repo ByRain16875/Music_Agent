@@ -40,8 +40,10 @@ Compose 提供可选的 Redis 8 服务。Redis 缓存、Celery 任务队列、La
 | 入口 | 主要内容 |
 |---|---|
 | [环境变量示例](.env.example) · [数据源探针](api/scripts/README.md) | Python 环境、网易云凭证、CLI 和 mpv 安装、单曲搜索与试听 |
+| [曲库导出与离线迁移](docs/MIGRATION.md) | 新同学可用一条命令建表并导入共享曲库、补采资料、歌词、封面及已生成的标签 |
 | [数据库初始化与复核](docs/MUSIC_CATALOG.md) | 启动 PostgreSQL、执行迁移、检查数据、人工确认匹配和查询歌词 |
 | [音乐资料补采](docs/METADATA_BACKFILL.md) | 录音别名、三层标签、热度快照、创作关系、Wikidata 与网易云专辑资料 |
+| [录音听感与场景标注](docs/SONG_PROFILES.md) | 9 项推荐属性、TokenHub 联网标注、抽查与入库 |
 | [曲库采集与导入](docs/CATALOG_IMPORT.md) | 按歌手或 CSV 采集、断点续抓、预演与提交、补搜音源、缓存封面和歌词 |
 | [后端 API](api/README.md) | 启动 FastAPI、账号认证、接口路径、播放与授权排错 |
 | [桌面端](app/README.md) | 安装前端依赖、开发运行、构建验证、播放器操作与组件入口 |

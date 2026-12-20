@@ -175,7 +175,7 @@ pytest scripts/test_probes.py -q
 
 ## 导出快照
 
-两个探针都会把结果写入 `api/exports/`：
+两个探针把原始采集结果写入 `api/exports/`。跨机器交接请用[离线迁移工具](../../docs/MIGRATION.md)，包括歌词、封面和[模型属性](../../docs/SONG_PROFILES.md)。
 
 ```text
 api/exports/

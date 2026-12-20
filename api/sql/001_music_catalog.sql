@@ -1,4 +1,3 @@
-\set ON_ERROR_STOP on
 BEGIN;
 SELECT pg_advisory_xact_lock(hashtext('music_agent.catalog'));
 CREATE SCHEMA IF NOT EXISTS catalog;
@@ -7,8 +6,11 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     version integer PRIMARY KEY,
     applied_at timestamptz NOT NULL DEFAULT now()
 );
-SELECT NOT EXISTS (SELECT FROM schema_migrations WHERE version = 1) AS pending \gset
-\if :pending
+DO $catalog$
+BEGIN
+IF EXISTS (SELECT FROM schema_migrations WHERE version = 1) THEN
+    RETURN;
+END IF;
 
 -- Preserve MusicBrainz date precision without inventing a month or day.
 CREATE DOMAIN partial_date AS text CHECK (
@@ -187,5 +189,6 @@ LEFT JOIN LATERAL (
 ) album ON true;
 
 INSERT INTO schema_migrations (version) VALUES (1);
-\endif
+END
+$catalog$;
 COMMIT;

@@ -16,17 +16,17 @@ API = Path(__file__).resolve().parents[1]
 if __package__ and __package__.startswith("api."):
     from ..app import catalog, lyric_cache
     from . import probe_netease as ncm
-    from .import_catalog import snapshot
+    from .import_catalog import snapshot, snapshot_paths
 else:
     sys.path.insert(0, str(API))
     from app import catalog, lyric_cache
     from scripts import probe_netease as ncm
-    from scripts.import_catalog import snapshot
+    from scripts.import_catalog import snapshot, snapshot_paths
 
 
 def exported_ids(path):
     """Deduplicate across batches. Keep all historical IDs for comparison with the live DB."""
-    files = sorted(path.rglob("*.json")) if path.is_dir() else [path]
+    files = snapshot_paths(path)
     ids = {}
     for file in files:
         try:
