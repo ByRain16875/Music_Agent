@@ -7,6 +7,17 @@ const electronBin = requireFromHere('electron')
 const viteBin = path.join(path.dirname(requireFromHere.resolve('vite')), '..', '..', 'bin', 'vite.js')
 const devUrl = 'http://127.0.0.1:5173'
 
+// The queue outlives the desktop window so authorized work can finish.
+if (process.platform === 'win32') {
+  const api = path.resolve(__dirname, '../../api')
+  const python = path.join(api, '.venv', 'Scripts', 'python.exe')
+  if (require('node:fs').existsSync(python)) {
+    spawn(python, ['-m', 'scripts.start_tag_services', '--installed-only'], {
+      cwd: api, windowsHide: true, stdio: 'inherit',
+    }).on('error', error => console.warn(error.message))
+  }
+}
+
 const vite = spawn(process.execPath, [viteBin, '--host', '127.0.0.1'], {
   stdio: 'inherit',
   env: { ...process.env },

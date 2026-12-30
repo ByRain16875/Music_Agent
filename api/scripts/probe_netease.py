@@ -67,7 +67,7 @@ def credentials(values: dict) -> dict[str, str]:
     for field, name in (("appId", "NCM_APP_ID"), ("privateKey", "NCM_PRIVATE_KEY")):
         value = (os.getenv(name) or values.get(name) or "").strip()
         if not value:
-            raise RuntimeError(f"请在 {ENV_FILE} 填写 {name}")
+            raise RuntimeError("请在项目 .env 配置 NCM_APP_ID 和 NCM_PRIVATE_KEY，再检查授权")
         config[field] = value
     return config
 
@@ -242,11 +242,13 @@ def wait_for_track(run, song: dict) -> None:
             raise RuntimeError("等待播放结束超时，未发送停止命令。可使用 --stop 手动停止。")
 
 
-def client(*, playback=False):
+def client(*, playback=False, user=None):
     values = dotenv_values(ENV_FILE, encoding="utf-8-sig", interpolate=False)
     config = credentials(values)
     entry = cli_path()
     directory = profile_dir(config["appId"])
+    if user is not None:
+        directory = directory / "desktop" / hashlib.sha256(str(user).encode()).hexdigest()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     env = os.environ.copy()
     if playback:
@@ -264,6 +266,7 @@ def client(*, playback=False):
         result = subprocess.run(
             cmd, cwd=directory, env=env, input=value, capture_output=not interactive,
             encoding="utf-8", errors="replace", timeout=180 if interactive else 30,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" and not interactive else 0,
         )
         output = result.stdout or ""
         if result.returncode or not output.strip():

@@ -6,7 +6,7 @@ const appIcon = require('./icon.cjs')
 const appId = 'cn.shengxian.musicagent'
 if (process.platform === 'win32') app.setAppUserModelId(appId)
 
-protocol.registerSchemesAsPrivileged([{
+protocol.registerSchemesAsPrivileged([require('./playback.cjs').scheme, {
   scheme: 'musicapp',
   privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
 }])
@@ -46,6 +46,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  require('./music-accounts.cjs').registerMusicAccounts(require('electron'))
   protocol.handle('musicapp', async request => {
     const url = new URL(request.url)
     if (url.host !== 'desktop' || !/^\/(index\.html|ShengXian\.(png|gif)|assets\/[\w.-]+)$/.test(url.pathname)) {
@@ -60,7 +61,8 @@ app.whenReady().then(() => {
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' https://fonts.gstatic.com",
       "connect-src 'self' http://localhost:* http://127.0.0.1:*",
-      "img-src 'self' http://localhost:* http://127.0.0.1:*",
+      "img-src 'self' data: http://localhost:* http://127.0.0.1:* https://*.music.126.net https://y.gtimg.cn https://imge.kugou.com https://imgessl.kugou.com",
+      "media-src 'self' musicstream://netease",
       "object-src 'none'",
       "base-uri 'none'",
     ].join('; '))

@@ -44,7 +44,7 @@ export function DirectoryPage({ detail, visit, back, play, disabled, children }:
         <h1>{item.name}</h1>
         {!artist && <div className="album-by">{related.length ? related.map(a =>
           <button key={a.id} onClick={() => visit(a)}>{a.name}</button>) : item.artist}</div>}
-        <small>{[category, item.date, item.country, info?.language, info?.company, item.total + ' 首', playable + ' 首可播放'].filter(Boolean).join(' · ')}</small>
+        <small>{[category, item.date, item.country, info?.language, info?.company, item.total + ' 首', playable + ' 首有音源'].filter(Boolean).join(' · ')}</small>
         {info && <><Genres info={info} /><ListeningStats info={info} album={!artist} /></>}
         <button className="primary-button" disabled={disabled || !playable} onClick={play}>
           <Play size={14} fill="currentColor" />播放可用歌曲

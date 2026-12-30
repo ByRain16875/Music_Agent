@@ -1,40 +1,44 @@
-"""Platform sessions and the local desktop's official NetEase authorization."""
+"""Application accounts and desktop session checks."""
 import hashlib
 import os
 import secrets
-import subprocess
 from contextlib import contextmanager
 from contextvars import ContextVar
-from threading import Lock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 from dotenv import dotenv_values
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg.rows import dict_row
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field
 
 from .catalog import ENV
-from .player import ncm
 
 router = APIRouter(prefix="/api/auth")
 owner = ContextVar[UUID]("owner")
-login_lock = Lock()
+
+
+def database_error(code: str, message: str):
+    return HTTPException(503, message, headers={"X-Music-Database-Error": code})
 
 
 @contextmanager
 def database():
-    url = os.getenv("DATABASE_URL") or dotenv_values(ENV).get("DATABASE_URL")
+    url = os.getenv("DATABASE_URL") or dotenv_values(ENV, encoding="utf-8-sig").get("DATABASE_URL")
     if not url:
-        raise HTTPException(503, "未配置 DATABASE_URL")
+        raise database_error("config", "未配置 DATABASE_URL")
     try:
         with psycopg.connect(url, connect_timeout=4, row_factory=dict_row) as db:
             yield db
     except psycopg.errors.UniqueViolation:
-        raise HTTPException(409, "用户名已注册") from None
+        raise HTTPException(409, "账号绑定冲突，请重新登录") from None
+    except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn, psycopg.errors.InvalidSchemaName):
+        raise database_error("schema", "数据库缺少表或字段，请检查目标库并运行 api/migration/init_db.py") from None
+    except psycopg.OperationalError:
+        raise database_error("connection", "无法连接 PostgreSQL，请检查数据库是否已启动以及 DATABASE_URL 配置") from None
     except psycopg.Error:
-        raise HTTPException(503, "用户数据库不可用，请检查 PostgreSQL 和 002 迁移") from None
+        raise database_error("query", "用户数据库操作失败，请检查数据库权限及服务日志") from None
 
 
 def rows(sql, *params):
@@ -43,72 +47,50 @@ def rows(sql, *params):
         return result.fetchall() if result.description else []
 
 
-class Credentials(BaseModel):
-    username: str = Field(min_length=2, max_length=40, pattern=r"^[\p{L}\p{N}_.-]+$")
-    password: SecretStr = Field(min_length=8, max_length=128)
-
-
-def derive(password, salt):
-    return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2**15,
-                          r=8, p=3, maxmem=64*1024*1024).hex()
+class NetEaseProfile(BaseModel):
+    id: str = Field(pattern=r"^[1-9][0-9]{0,19}$")
+    name: str = Field(min_length=1, max_length=500)
+    bio: str = Field(default="", max_length=500)
+    avatar: str | None = Field(default=None, max_length=1024, pattern=r"^https://[\w-]+\.music\.126\.net/[^?#]*$")
 
 
 def digest(token):
     return hashlib.sha256(token.encode()).digest()
 
 
-def authenticate(payload, register=False):
-    name = payload.username.casefold()
-    password = payload.password.get_secret_value()
-    salt = secrets.token_hex(16)
-    if not register:
-        users = rows("SELECT id,password_hash FROM accounts.users WHERE username=%s", name)
-        if users:
-            salt, expected = users[0]["password_hash"].split(":")
-    actual = derive(password, salt)
+def issue_session(db, user_id):
     token = secrets.token_urlsafe(32)
-    with database() as db:
-        if register:
-            user = db.execute("INSERT INTO accounts.users(username,password_hash,display_name) "
-                              "VALUES (%s,%s,%s) RETURNING id",
-                              (name, salt + ":" + actual, payload.username)).fetchone()
-        else:
-            if not users or not secrets.compare_digest(actual, expected):
-                raise HTTPException(401, "用户名或密码错误")
-            user = users[0]
-        db.execute("DELETE FROM accounts.user_sessions WHERE user_id=%s AND expires_at<=now()", (user["id"],))
-        db.execute("INSERT INTO accounts.user_sessions(token_hash,user_id) VALUES (%s,%s)",
-                   (digest(token), user["id"]))
+    db.execute("DELETE FROM accounts.user_sessions WHERE user_id=%s AND expires_at<=now()", (user_id,))
+    db.execute("INSERT INTO accounts.user_sessions(token_hash,user_id) VALUES (%s,%s)",
+               (digest(token), user_id))
     return {"token": token}
 
 
-@router.post("/register", status_code=201)
-def register(payload: Credentials, response: Response):
-    response.headers["Cache-Control"] = "no-store"
-    return authenticate(payload, True)
-
-
-@router.post("/login")
-def login(payload: Credentials, response: Response):
-    response.headers["Cache-Control"] = "no-store"
-    return authenticate(payload)
+netease_uid = ContextVar[str]("netease_uid")
 
 
 def current_user(auth: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False))):
-    sessions = auth and rows("SELECT user_id FROM accounts.user_sessions "
-                             "WHERE token_hash=%s AND expires_at>now()", digest(auth.credentials))
+    sessions = auth and rows("""SELECT s.user_id,b.netease_id FROM accounts.user_sessions s
+                            JOIN accounts.netease_bindings b ON s.user_id=b.user_id
+                            WHERE s.token_hash=%s AND s.expires_at>now()""", digest(auth.credentials))
     if not sessions:
-        raise HTTPException(401, "请重新登录")
-    return sessions[0]["user_id"]
+        raise HTTPException(401, "登录会话已过期")
+    return sessions[0]
 
 
 async def user_scope(user=Depends(current_user)):
-    # FastAPI propagates the request context to synchronous handlers and their helpers.
-    reset = owner.set(user)
+    reset = owner.set(user["user_id"])
+    uid = netease_uid.set(user["netease_id"])
     try:
         yield
     finally:
+        netease_uid.reset(uid)
         owner.reset(reset)
+
+
+def check_account(account: str):
+    if account != netease_uid.get():
+        raise HTTPException(403, "网易云账号不匹配")
 
 
 @router.post("/logout", status_code=204)
@@ -123,22 +105,40 @@ def desktop(request: Request):
         raise HTTPException(403, "需要桌面请求")
 
 
-@router.post("/netease", dependencies=[Depends(current_user), Depends(desktop)])
-def netease(response: Response, start: bool = False):
+def device_key(auth: HTTPAuthorizationCredentials = Depends(HTTPBearer())):
+    # Only Electron holds the random per-account device key. No NetEase cookies reach this API.
+    if len(auth.credentials) != 64 or any(c not in "0123456789abcdef" for c in auth.credentials):
+        raise HTTPException(400, "无效的设备密钥")
+    return digest("netease:" + auth.credentials)
+
+
+@router.put("/netease/profile", status_code=204, dependencies=[Depends(desktop)])
+def sync_profile(profile: NetEaseProfile, key: bytes = Depends(device_key)):
+    updated = rows("""UPDATE accounts.users u SET display_name=%s,bio=%s,avatar_url=%s
+                      FROM accounts.netease_bindings b WHERE u.id=b.user_id AND b.key_hash=%s
+                      AND b.netease_id=%s RETURNING u.id""", profile.name, profile.bio, profile.avatar, key, profile.id)
+    if not updated:
+        raise HTTPException(403, "网易云账号不匹配")
+
+
+@router.post("/netease", dependencies=[Depends(desktop)])
+def bind_netease(profile: NetEaseProfile, response: Response, key: bytes = Depends(device_key)):
     response.headers["Cache-Control"] = "no-store"
-    with login_lock:
-        try:
-            run = ncm.client()
-            if ncm.logged_in(run):
-                return {"authorized": True}
-            if not start:
-                return {"authorized": False}
-            result = run("获取二维码", "login", "--background", "--output", "json")
-            url = result.get("qrCodeUrl") if isinstance(result, dict) else None
-            if isinstance(url, str) and url.startswith(("https://", "http://")):
-                return {"authorized": False, "qr": url}
-            raise HTTPException(502, "网易云未返回有效二维码")
-        except PermissionError:
-            raise HTTPException(503, "无法读取网易云授权目录，请使用原扫码的 Windows 用户启动后端并检查目录权限") from None
-        except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired):
-            raise HTTPException(502, "网易云授权检查失败，请检查网络、ncm-cli 和应用凭证") from None
+    with database() as db:
+        db.execute("SELECT pg_advisory_xact_lock(%s)", (int.from_bytes(key[:8], signed=True),))
+        row = db.execute("SELECT user_id,netease_id FROM accounts.netease_bindings WHERE key_hash=%s",
+                         (key,)).fetchone()
+        if row:
+            if row["netease_id"] != profile.id:
+                raise HTTPException(403, "设备密钥已绑定其他网易云账号")
+            user_id = row["user_id"]
+            db.execute("UPDATE accounts.users SET display_name=%s,bio=%s,avatar_url=%s WHERE id=%s",
+                       (profile.name, profile.bio, profile.avatar, user_id))
+        else:
+            user_id = uuid4()
+            db.execute("""INSERT INTO accounts.users(id,username,password_hash,display_name,bio,avatar_url)
+                          VALUES (%s,%s,'!',%s,%s,%s)""",
+                       (user_id, "netease:" + str(user_id), profile.name, profile.bio, profile.avatar))
+            db.execute("INSERT INTO accounts.netease_bindings(key_hash,user_id,netease_id) VALUES (%s,%s,%s)",
+                       (key, user_id, profile.id))
+        return {**issue_session(db, user_id), "owner": user_id}

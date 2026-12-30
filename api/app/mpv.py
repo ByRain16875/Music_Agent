@@ -36,6 +36,11 @@ async def exchange(action, position, pipe):
         if action in ("pause", "resume"):
             await request("set_property", "pause", action == "pause")
         if action == "seek":
+            # The IPC pipe can open before the media header is ready.
+            for _ in range(12):
+                if await request("get_property", "time-pos") is not None:
+                    break
+                await asyncio.sleep(0.08)
             if not await request("get_property", "seekable"):
                 raise RuntimeError("当前音源不支持拖动进度")
             duration = await request("get_property", "duration")
@@ -46,7 +51,12 @@ async def exchange(action, position, pipe):
             return {"status": "stopped", "position": 0, "ended": True}
         paused = await request("get_property", "pause")
         elapsed = await request("get_property", "time-pos")
-        return {"status": "paused" if paused else "playing",
+        status = "paused" if paused else "playing"
+        if elapsed is None and action != "seek":
+            status = "loading"
+        elif not paused and await request("get_property", "paused-for-cache"):
+            status = "buffering"
+        return {"status": status,
                 "volume": await request("get_property", "volume"),
                 "duration": await request("get_property", "duration"),
                 "position": position if action == "seek" else max(0, elapsed or 0)}

@@ -22,6 +22,7 @@ WITH sources AS (
     WHERE provider='netease'
 ), availability AS (
     SELECT m.recording_id,
+        min(s.original_id) FILTER (WHERE m.status='confirmed' AND s.original_id ~ '^[0-9]+$') AS netease_id,
         CASE WHEN bool_or(m.status='confirmed' AND s.playable) THEN 'playable'
              WHEN bool_or(m.status='candidate' AND s.playable AND s.recording_id IS NULL) THEN 'pending'
              WHEN bool_or(m.status='confirmed') THEN 'unavailable'
@@ -35,7 +36,7 @@ WITH sources AS (
            coalesce(a.state, 'unmatched') AS availability,
            coalesce(c.cover_url, 'https://coverartarchive.org/release/' || e.mbid || '/front-250') AS cover_url,
            'https://coverartarchive.org/release-group/' || e_group.mbid || '/front-250' AS cover_fallback,
-           c.release_id,
+           c.release_id, a.netease_id,
            (SELECT jsonb_agg(jsonb_build_object('id', a.artist_id, 'name', a.credited_name,
                      'join', a.join_phrase) ORDER BY a.position)
             FROM catalog.recording_artists a WHERE a.recording_id=c.id) AS artists
@@ -47,7 +48,7 @@ WITH sources AS (
     SELECT id, title, (SELECT string_agg(a->>'name', ' / ')
                        FROM jsonb_array_elements(artist_credits) a),
            album->>'name', duration_ms, 'netease', playable,
-           CASE WHEN playable THEN 'playable' ELSE 'unavailable' END, album->>'cover_url', NULL, NULL, NULL
+           CASE WHEN playable THEN 'playable' ELSE 'unavailable' END, album->>'cover_url', NULL, NULL, original_id, NULL
     FROM sources WHERE recording_id IS NULL
 )
 """

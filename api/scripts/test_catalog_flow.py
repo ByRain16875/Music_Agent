@@ -85,43 +85,9 @@ def test_album_backfill_uses_whole_last_album(tmp_path, monkeypatch):
     assert calls.count("release") == 2
 
 
-def test_player_flow(monkeypatch):
-    commands = []
-    state = {"status": "stopped", "position": 0, "private": "hidden"}
-
-    def cli(stage, action, *args, **options):
-        commands.append((action, args))
-        if action == "login":
-            return {"success": True}
-        if action == "state":
-            return {"state": state}
-        state["status"] = {"play": "playing", "resume": "playing", "pause": "paused"}.get(action, "stopped")
-
-    monkeypatch.setattr(player.mpv, "control", Mock(side_effect=OSError))
-    monkeypatch.setattr(player.ncm, "client", lambda **kwargs: cli)
-    monkeypatch.setattr(player.catalog, "audio", lambda _: dict(original_id="123", encrypted_id="a"*32))
-    monkeypatch.setattr(main, "player", player.DesktopPlayer())
-    events = []
-    monkeypatch.setitem(main.app.dependency_overrides, accounts.current_user, lambda: "tester")
-    monkeypatch.setattr(main, "record_event", events.append)
-
-    async def check():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),
-                                     base_url="http://localhost") as client:
-            url = "/api/playback/control"
-            payload = {"track_id": "id", "action": "play"}
-            assert (await client.post(url, json=payload)).status_code == 403
-            client.headers["X-Music-Desktop"] = "1"
-            for action, status in [("play", "playing"), ("pause", "paused"), ("resume", "playing"),
-                                   ("state", "playing"), ("stop", "stopped")]:
-                payload["action"] = action
-                result = await client.post(url, json=payload)
-                assert result.json() == {"status": status, "position": 0}
-            assert (await client.post(url, json=payload)).status_code == 409
-    asyncio.run(check())
-    assert ("play", ("--song", "--encrypted-id", "a"*32, "--original-id", "123")) in commands
-    assert [event.action for event in events] == ["play", "pause", "resume"]
-    assert not any(cmd == "login" for cmd, _ in commands)
+def test_playback_is_desktop_only():
+    assert "/api/playback/control" not in main.app.openapi()["paths"]
+    assert "/api/playback/events" not in main.app.openapi()["paths"]
 
 
 def test_cards_and_confirmed_source(monkeypatch):
@@ -154,6 +120,24 @@ def test_cards_and_confirmed_source(monkeypatch):
         db.execute("UPDATE catalog.source_tracks SET visible=false WHERE id=%s", (sid,))
         assert main.track(str(rid)).availability == "unavailable"
         assert not main.track(str(rid)).playable
+
+        # Two releases of one recording must retain their exact platform IDs on reload.
+        second = db.execute("INSERT INTO catalog.source_tracks(provider,original_id,visible,title,"
+                            "artist_credits,fetched_at) VALUES('netease','12345678902',true,"
+                            "'Second','[]',now()) RETURNING id").fetchone()["id"]
+        db.execute("INSERT INTO catalog.source_matches(recording_id,source_id,method,status,reviewed_at) "
+                   "VALUES(%s,%s,'manual','confirmed',now())", (rid, second))
+        user = db.execute("INSERT INTO accounts.users(username,password_hash,display_name) "
+                          "VALUES(uuidv7()::text,'mock','mock') RETURNING id").fetchone()["id"]
+        monkeypatch.setattr(main, "owner", SimpleNamespace(get=lambda *args: user))
+        monkeypatch.setattr(main, "rows", lambda sql, *args: db.execute(sql, args).fetchall())
+        ids = ["12345678902", "12345678901"]
+        page = main.PlatformPage(provider="netease", songs=[
+            dict(external_id=i, title="Test", artist="Artist", album="Album", duration_ms=60000)
+            for i in ids])
+        keys = [t.id for t in main.platform_tracks(page)]
+        assert keys[0] != keys[1] == str(rid)
+        assert [t.netease_id for t in main.fetch_tracks(ids=keys)] == ids
 
 
 def test_backfill_without_mb_request(tmp_path, monkeypatch):

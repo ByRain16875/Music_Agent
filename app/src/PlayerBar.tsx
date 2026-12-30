@@ -1,52 +1,63 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ChevronDown, Heart, ListEnd, ListMusic, ListPlus, Pause, Play, Repeat, Repeat1,
-  SkipBack, SkipForward, SquarePlay, Trash2, Volume1, Volume2, VolumeX, X,
+  SkipBack, SkipForward, Shuffle, SquarePlay, Trash2, Volume1, Volume2, VolumeX, X,
 } from 'lucide-react'
-import { musicApi, type EntryRef, type Lyric, type Track } from './api'
+import { media, musicApi, type EntryRef, type Lyric, type Track } from './api'
 import { AlbumScene } from './AlbumScene'
 import { TrackInfoButton } from './MusicInfo'
 import './player.css'
 
-const modes = ['单次播放', '列表循环', '单曲循环'] as const
-export type Mode = typeof modes[number]
-const icons = { 单次播放: SquarePlay, 列表循环: Repeat, 单曲循环: Repeat1 }
+import { modes, sameTrack, type Mode } from './transport'
+const icons = { 顺序播放: SquarePlay, 列表循环: Repeat, 单曲循环: Repeat1, 随机播放: Shuffle }
 const clock = (s: number) => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0')
 
 type Props = {
+  analyser?: AnalyserNode; quality: string; lyricOffset: number; ordered: Track[]
   onVisit: (entry: EntryRef) => void
   current: Track | null; playing: boolean; status: string; busy: boolean; cover: ReactNode
-  position: number; duration: number; preview: number | null
+  position: number; readPosition: () => number; duration: number; preview: number | null
   onPreview: (value: number | null) => void; onSeek: (value: number) => void
   onSkip: (direction: number) => void; onPlay: () => void
   mode: Mode; onMode: (mode: Mode) => void
   queue: Track[]; onEdit: (track: Track, remove: boolean) => void
   onLike: (track: Track) => void; onAdd: (track: Track) => void
-  volume: number; onVolume: (value: number) => void; onError: (message: string) => void
+  volume: number; onVolume: (value: number) => void
 }
 
 function Like({ track, onLike }: { track: Track | null; onLike: Props['onLike'] }) {
-  const label = track?.liked ? '取消收藏' : '收藏'
-  return <button disabled={!track} title={label} aria-pressed={!!track?.liked}
+  const label = track?.liked ? '取消喜欢' : '喜欢'
+  return <button disabled={!track?.netease_id || track.liked == null} title={label} aria-pressed={!!track?.liked}
     aria-label={label + ' ' + (track?.title ?? '')} onClick={() => track && onLike(track)}>
     <Heart size={18} fill={track?.liked ? 'currentColor' : 'none'} />
   </button>
 }
 
-function Volume({ current, status, volume, onVolume, onError }: Props) {
+function Spectrum({ analyser }: { analyser?: AnalyserNode }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    const ctx = ref.current?.getContext('2d')
+    if (!ctx || !analyser) return
+    let frame: number
+    const bins = new Uint8Array(analyser.frequencyBinCount)
+    const draw = () => {
+      analyser.getByteFrequencyData(bins)
+      ctx.clearRect(0, 0, 128, 32)
+      ctx.fillStyle = '#76e1c4'
+      for (let i = 0; i < 32; i++) ctx.fillRect(i * 4, 32, 2, -Math.max(1, bins[Math.floor(i ** 1.35)] / 8))
+      frame = requestAnimationFrame(draw)
+    }
+    draw()
+    return () => cancelAnimationFrame(frame)
+  }, [analyser])
+  return <canvas ref={ref} width={128} height={32} className="spectrum" aria-label="实时频谱" />
+}
+
+function Volume({ volume, onVolume }: Props) {
   const lastAudible = useRef(80)
-  const timer = useRef<number | undefined>(undefined)
-  useEffect(() => () => window.clearTimeout(timer.current), [current?.id])
   const change = (level: number) => {
     if (volume > 0) lastAudible.current = volume
     onVolume(level)
-    window.clearTimeout(timer.current)
-    if (current && status !== 'stopped') {
-      timer.current = window.setTimeout(() => {
-        musicApi.control(current.id, 'volume', undefined, level)
-          .catch(() => onError('音量调节失败，请重试'))
-      }, 90)
-    }
   }
   const Icon = volume === 0 ? VolumeX : volume < 50 ? Volume1 : Volume2
   return <div className="volume-control">
@@ -61,15 +72,16 @@ function Volume({ current, status, volume, onVolume, onError }: Props) {
   </div>
 }
 
-function Queue({ queue, mode, busy, onEdit, onLike, close }: Props & { close: () => void }) {
-  const upcoming = queue.slice(1)
+function Queue({ ordered, queue, mode, busy, onEdit, onLike, close }: Props & { close: () => void }) {
+  const ahead = ordered.findIndex(t => queue[0] && sameTrack(t, queue[0]))
+  const upcoming = mode === '顺序播放' ? ordered.slice(Math.max(0, ahead + 1)) : queue.slice(1)
   return <section className="queue-popup" aria-label="播放队列">
     <header><h3>播放列表 <small>{queue.length}</small></h3>
       <button aria-label="关闭播放列表" onClick={close}><X size={18} /></button></header>
     {queue[0] && <div className="queue-current">
       <ListMusic size={18} /><span>{queue[0].title} · {queue[0].artist}</span>
     </div>}
-    <p>{mode === '列表循环' ? '接下来播放' : mode === '单曲循环' ? '当前单曲循环 · 后续队列' : '单次播放 · 结束后停止'}</p>
+    <p>{mode === '列表循环' ? '接下来播放' : mode === '单曲循环' ? '当前单曲循环 · 后续队列' : mode === '随机播放' ? '随机播放 · 当前列表' : '顺序播放 · 播至队尾停止'}</p>
     <div className="queue-scroll">
       {upcoming.length === 0 && <p>暂无后续歌曲</p>}
       {upcoming.map((track, index) => <div key={track.slot_id ?? index} className="queue-item">
@@ -127,7 +139,7 @@ function LyricsView({ track, lines, index, message, close, retry, onVisit }: {
         {!message.startsWith('正在') && <button onClick={retry}>重试</button>}
       </div> : <div ref={container} className={lines[0]?.ms == null ? 'lyrics-lines plain' : 'lyrics-lines'}>
         {lines.map((line, i) => <p key={i} ref={index === i ? focused : null} aria-current={index === i}>
-          {line.text}{line.translation && <span>{line.translation}</span>}
+          {line.text}{line.romanization && <span>{line.romanization}</span>}{line.translation && <span>{line.translation}</span>}
         </p>)}
       </div>}
     </div>
@@ -164,7 +176,7 @@ function Progress({ expanded, seconds, duration, status, busy, preview, onPrevie
 }
 
 export function PlayerBar(props: Props) {
-  const { current, status, playing, position, preview, duration, busy, mode, queue } = props
+  const { current, status, playing, position, readPosition, preview, duration, busy, mode, queue } = props
   const [expanded, setExpanded] = useState(false)
   const [showQueue, setShowQueue] = useState(false)
   const [lyrics, setLyrics] = useState<{ id: string; lines: Lyric[]; message: string }>()
@@ -172,13 +184,13 @@ export function PlayerBar(props: Props) {
   const [elapsed, setElapsed] = useState(position)
   const panel = useRef<HTMLDivElement>(null)
   const active = status !== 'stopped'
-  const id = current?.playable && (active || expanded) ? current.id : null
+  const id = current?.netease_id && (active || expanded) ? current.netease_id : null
   const cached = lyrics?.id === id
   useEffect(() => {
     if (!id || cached) return
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
-      musicApi.lyrics(id, controller.signal).then(({ lines }) => {
+      media<object>('lyrics', id).then(data => musicApi.parse(data, controller.signal)).then(({ lines }) => {
         if (!controller.signal.aborted) setLyrics({ id, lines, message: lines.length ? '' : '这首歌暂无歌词' })
       }).catch(e => {
         if (!controller.signal.aborted) setLyrics({ id, lines: [], message: e.message })
@@ -190,12 +202,9 @@ export function PlayerBar(props: Props) {
   useEffect(() => {
     setElapsed(position)
     if (status !== 'playing') return
-    const start = performance.now()
-    const timer = window.setInterval(() => {
-      setElapsed(position + Math.min(1.2, (performance.now() - start) / 1000))
-    }, 100)
+    const timer = window.setInterval(() => setElapsed(readPosition()), 100)
     return () => window.clearInterval(timer)
-  }, [current?.id, position, status])
+  }, [current?.id, position, status, readPosition])
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -215,11 +224,11 @@ export function PlayerBar(props: Props) {
   }, [showQueue])
 
   const seconds = preview ?? Math.min(duration || Infinity, elapsed)
-  const result = lyrics?.id === current?.id ? lyrics : undefined
+  const result = lyrics?.id === current?.netease_id ? lyrics : undefined
   const lines = result?.lines ?? []
   let index = -1
   for (const line of lines) {
-    if (line.ms === null || line.ms > seconds * 1000) break
+    if (line.ms === null || line.ms > (seconds + props.lyricOffset) * 1000) break
     index++
   }
   const snippet = !expanded && active && lines[index]?.text
@@ -232,16 +241,17 @@ export function PlayerBar(props: Props) {
       retry={() => { setLyrics(undefined); setAttempt(n => n + 1) }} />}
     <footer className={expanded ? 'player-bar detail-bar' : 'player-bar'}>
       <div className="now-playing">
-        <button className="cover-toggle" disabled={!current?.playable} aria-label={expanded ? '收起歌词页' : '查看歌词'}
+        <button className="cover-toggle" disabled={!current?.netease_id} aria-label={expanded ? '收起歌词页' : '查看歌词'}
           aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{props.cover}</button>
-        <div><strong>{current?.title ?? '暂无歌曲'}</strong><small>{current?.artist ?? '等待加载'}</small></div>
+        <div title={props.quality}><strong>{current?.title ?? '暂无歌曲'}</strong><small>{current?.artist ?? '等待加载'}{props.quality && ' · ' + props.quality}</small></div>
+        {playing && props.analyser && <Spectrum analyser={props.analyser} />}
       </div>
       <div className={'player-controls' + (snippet ? ' synced' : '')}>
         <div className="control-slot">
           {snippet && <div className="lyric-preview" key={index}>{snippet}</div>}
           <div className="control-buttons">
             <button disabled={busy || queue.length < 2} onClick={() => props.onSkip(-1)} aria-label="上一首"><SkipBack size={17} fill="currentColor" /></button>
-            <button className="play-button" disabled={busy || !current?.playable} onClick={props.onPlay} aria-label={playing ? '暂停' : '播放'}>
+            <button className="play-button" disabled={busy || !current?.netease_id} onClick={props.onPlay} aria-label={playing ? '暂停' : '播放'}>
               {playing ? <Pause size={15} fill="currentColor" /> : <Play size={16} fill="currentColor" />}
             </button>
             <button disabled={busy || queue.length < 2} onClick={() => props.onSkip(1)} aria-label="下一首"><SkipForward size={17} fill="currentColor" /></button>
@@ -252,7 +262,7 @@ export function PlayerBar(props: Props) {
       </div>
       <div className="player-extra">
         <Like track={current} onLike={props.onLike} />
-        <button title="加入歌单" aria-label="加入歌单" disabled={!current} onClick={() => current && props.onAdd(current)}><ListPlus size={20} /></button>
+        <button title="加入歌单" aria-label="加入歌单" disabled={!current?.netease_id} onClick={() => current && props.onAdd(current)}><ListPlus size={20} /></button>
         <Volume {...props} />
         <div ref={panel} className="queue-control">
           <button title="播放列表" aria-label="播放列表" aria-expanded={showQueue} onClick={() => setShowQueue(!showQueue)}><ListMusic size={19} /></button>

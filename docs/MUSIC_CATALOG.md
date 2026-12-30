@@ -22,11 +22,17 @@ docker compose exec -T postgres psql -X -U music -d music_agent < api\sql\tests\
 |---|---|
 | [001 音乐目录](../api/sql/001_music_catalog.sql) | `catalog` 保存艺人、别名、录音、署名、ISRC、标签、发行组、发行版、盘与曲目。`track_cards` 视图按录音展示，`source_tracks` 保存平台音源，`source_matches` 保存录音与音源的匹配决定 |
 | [002 账号](../api/sql/002_accounts.sql) | `accounts` 保存用户、会话、收藏、播放事件和歌单。用户资料、偏好、队列存于 `users` |
-| [003 歌词](../api/sql/003_source_lyrics.sql) | `catalog.source_lyrics` 以音源 UUID 为主键，删除音源时级联删除缓存 |
+| [003 歌词](../api/sql/003_source_lyrics.sql) | `catalog.source_lyrics` 以音源 UUID 为主键，用于独立采集任务，删除音源时级联删除缓存。桌面端歌词另存于[本机媒体缓存](PLAYBACK.md) |
 | [004 歌手和专辑](../api/sql/004_catalog_directory.sql) | 保存艺人类型、国家或地区、首发日期及说明。`catalog.artist_tracks` 汇总歌曲和发行署名，`catalog.directory` 提供歌手、专辑目录 |
 | [005 音乐资料补采](../api/sql/005_catalog_enrichment.sql) | 分来源实体资料、热度日快照、网易云专辑表和标签证据、别名、音源专辑关联视图。见[补采与验收](METADATA_BACKFILL.md) |
 | [006 录音听感与场景](../api/sql/006_recording_profiles.sql) | 可选。独立保存模型推断的录音属性，见[标注与离线导入](SONG_PROFILES.md) |
 | [007 歌词主题与标注依据](../api/sql/007_profile_evidence.sql) | 导入 scene-v2 时在 006 后执行，保留旧版资料并增加逐项来源和搜索引用 |
+| [008 个人平台曲目](../api/sql/008_platform_tracks.sql) | `accounts.platform_tracks` 按绑定账号、平台与外部歌曲 ID 去重，保存搜索和歌单读取的曲目资料 |
+| [009 网易云歌单快照](../api/sql/009_cloud_lists.sql) | `accounts.netease_lists` 按设备绑定、网易云账号与歌单 ID 保存版本、封面、曲序和可见状态 |
+| [010 按需读取歌单](../api/sql/010_lazy_playlists.sql) | 分开记录远端版本与曲目快照版本，另存曲数和目录顺序。快照版本为空值表示尚未下载 |
+| [011 本机工作区](../api/sql/011_workspaces.sql) | 旧版工作区表保留，当前桌面端不再使用 |
+| [012 网易云身份](../api/sql/012_netease_identity.sql) | `accounts.netease_bindings` 绑定设备密钥摘要和网易云 UID，歌单目录增加喜欢列表标记 |
+| [013 歌曲画像](../api/sql/013_song_profiles.sql) | 保存账号私有的平台属性、歌单主题、逐维标签及标注任务进度和调用预算 |
 
 升级后可对旧 MusicBrainz 快照重新执行[导入](CATALOG_IMPORT.md#预演与提交)，补齐缺失的说明字段。无需清库或重新采集。
 
@@ -80,7 +86,7 @@ RETURNING m.recording_id, m.source_id, m.status;
 
 ## 歌词缓存
 
-[批量抓取命令](CATALOG_IMPORT.md#歌词批量缓存)和播放时的按需取词共用同一张表。`lyric`、`trans_lyric`、`txt_lyric`、`roma_lyric` 分别保存原词、译文、纯文本和音译。播放器按毫秒对齐。普通缓存有效期 30 天，明确无歌词或纯音乐为 1 天。刷新失败时可继续读取旧缓存。
+[批量抓取命令](CATALOG_IMPORT.md#歌词批量缓存)写入下表。`lyric`、`trans_lyric`、`txt_lyric`、`roma_lyric` 分别保存原词、译文、纯文本和音译。普通缓存有效期 30 天，明确无歌词或纯音乐为 1 天。桌面端按需取词时使用[本机媒体缓存](PLAYBACK.md)。
 
 ```sql
 SELECT s.original_id, s.title, length(l.lyric) AS original_chars,

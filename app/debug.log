@@ -1,0 +1,8 @@
+[1228/192408.914:INFO:network_monitor.cc(54)] [NetworkMonitor] Started
+[1228/200233.805:INFO:network_monitor_win.cc(71)] [NetMon] Stop begin
+[1228/200233.805:INFO:network_monitor_win.cc(79)] [NetMon] Joining worker thread...
+[1228/200233.805:INFO:network_monitor_win.cc(81)] [NetMon] Worker thread joined
+[1228/200233.805:INFO:network_monitor_win.cc(99)] [NetMon] Stop done
+[1228/200233.805:INFO:network_monitor_win.cc(71)] [NetMon] Stop begin
+[1228/200233.805:INFO:network_monitor_win.cc(99)] [NetMon] Stop done
+[1228/200233.805:INFO:network_monitor.cc(74)] [NetworkMonitor] Stopped

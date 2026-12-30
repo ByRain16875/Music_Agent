@@ -1,20 +1,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.exceptions import RequestValidationError
-from fastapi.exception_handlers import request_validation_exception_handler
-from fastapi.responses import JSONResponse
+from fastapi.concurrency import run_in_threadpool
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import catalog, covers, lyrics, metadata
-from .accounts import database, desktop, owner, router, rows, user_scope
-from .player import Command, player
+from . import catalog, covers, lyrics, metadata, music_portrait, playlist_agent, recommendations, tag_jobs
+from .accounts import check_account, netease_uid, database, desktop, owner, router, rows, user_scope
 
 Mood = Literal["focus", "evening", "energy", "chill"]
 
@@ -40,40 +37,46 @@ class Track(BaseModel):
     cover_url: str | None = None
     cover_fallback: str | None = None
     provider: str
+    netease_id: str | None = None
     playable: bool
     availability: str
     duration_ms: int | None
     color: str = "#6c8cff"
-    liked: bool = False
 
 
-class PlaybackEvent(BaseModel):
-    track_id: str
-    action: Literal["play", "resume", "pause", "complete", "seek"] = "play"
-    position: float = Field(default=0, ge=0, allow_inf_nan=False)
+PlatformId = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,19}$")]
+PlatformLabels = Annotated[list[Annotated[str, Field(max_length=500)]], Field(max_length=32)]
+PlatformNumber = Annotated[int, Field(ge=0, le=9007199254740991, strict=True)]
+
+
+class SongMetadata(BaseModel):
+    mark: PlatformNumber | None = None
+    originCoverType: PlatformNumber | None = None
+    alia: PlatformLabels | None = None
+    artist_ids: list[PlatformId] | None = Field(None, max_length=100)
+    album_id: PlatformId | None = None
+    publishTime: PlatformNumber | None = None
+    pop: PlatformNumber | None = None
+
+
+class PlatformSong(BaseModel):
+    metadata: SongMetadata | None = None
+    external_id: str = Field(min_length=1, max_length=128, pattern=r"^[\w-]+$")
+    title: str = Field(min_length=1, max_length=500)
+    artist: str = Field(min_length=1, max_length=500)
+    album: str = Field(min_length=1, max_length=500)
+    duration_ms: int | None = Field(None, gt=0, le=2147483647)
+    cover_url: str | None = Field(None, max_length=1024,
+                                  pattern=r"^https://([\w-]+\.music\.126\.net|y\.gtimg\.cn|imge(ssl)?\.kugou\.com)/[^?#]*$")
+
+
+class PlatformPage(BaseModel):
+    provider: Literal["netease", "qq", "kugou"]
+    songs: list[PlatformSong] = Field(max_length=100)
 
 
 class QueuePayload(BaseModel):
-    track_ids: list[str]
-
-
-class PlaylistCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=80, pattern=r"\S")
-    description: str = ""
-    is_public: bool = False
-
-
-class PlaylistUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=80, pattern=r"\S")
-    description: str | None = None
-    is_public: bool | None = None
-
-
-class PlaylistImport(BaseModel):
-    name: str = Field(min_length=1, max_length=80, pattern=r"\S")
-    description: str = ""
-    is_public: bool = False
-    track_ids: list[str] = Field(default_factory=list)
+    track_ids: list[str] = Field(max_length=50000)
 
 
 class CommentCreate(BaseModel):
@@ -83,12 +86,6 @@ class CommentCreate(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
-
-
-class ProfileUpdate(BaseModel):
-    display_name: str | None = Field(default=None, max_length=60)
-    bio: str | None = Field(default=None, max_length=300)
-    avatar_url: str | None = None
 
 
 class SettingsUpdate(BaseModel):
@@ -140,11 +137,19 @@ def directory_item(row):
 def fetch_tracks(**filters) -> list[Track]:
     items = []
     cards = catalog.cards(**filters)
-    liked = set()
-    if cards and owner.get(None):
-        liked = {str(r["track_id"]) for r in rows(
-            "SELECT track_id FROM accounts.likes WHERE user_id=%s AND track_id=ANY(%s::uuid[])",
-            owner.get(), [c["id"] for c in cards])}
+    ids = filters.get("ids")
+    if ids and len(cards) < len(ids) and owner.get(None):
+        # A queue may mix catalog and private online entries. Keep its order.
+        by_id = {str(c["id"]): c for c in cards}
+        missing = [key for key in ids if key not in by_id]
+        for row in rows("""SELECT id,title,artist,album,duration_ms,provider,
+                            CASE WHEN provider='netease' THEN external_id END AS netease_id,
+                            false AS playable,'metadata' AS availability,
+                            cover_url,NULL AS cover_fallback
+                            FROM accounts.platform_tracks WHERE user_id=%s AND id=ANY(%s::uuid[])""",
+                        owner.get(), missing):
+            by_id[str(row["id"])] = row
+        cards = [by_id[key] for key in ids if key in by_id]
     for row in cards:
         key = str(row["id"])
         ms = row["duration_ms"]
@@ -156,8 +161,9 @@ def fetch_tracks(**filters) -> list[Track]:
                            album=row["album"] or "未知专辑", duration_ms=ms,
                            duration=f"{seconds//60}:{seconds%60:02d}" if ms is not None else "--:--",
                            cover_url=cover, cover_fallback=fallback,
-                           provider=row["provider"], playable=row["playable"], availability=row["availability"],
-                           color="#317e72" if row["playable"] else "#49536a", liked=key in liked))
+                           provider=row["provider"], netease_id=row.get("netease_id"),
+                           playable=row["playable"], availability=row["availability"],
+                           color="#317e72" if row["playable"] else "#49536a"))
     return items
 
 
@@ -173,14 +179,6 @@ app.add_api_route("/api/covers/{key}", covers.serve, methods=["GET"])
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "musicapp://desktop"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 
-@app.exception_handler(RequestValidationError)
-async def validation_error(request: Request, exc: RequestValidationError):
-    # FastAPI includes rejected inputs in validation errors, including raw passwords.
-    if request.url.path.rstrip("/") in {"/api/auth/login", "/api/auth/register"}:
-        return JSONResponse({"detail": "用户名需 2–40 位字母、数字、中文或 _ . -，密码需 8–128 位"}, 422)
-    return await request_validation_exception_handler(request, exc)
-
-
 @app.get("/api/health", response_model=HealthResponse)
 def health() -> HealthResponse:
     return HealthResponse(status="ok", service="music-agent-api", timestamp=datetime.now(timezone.utc))
@@ -188,6 +186,140 @@ def health() -> HealthResponse:
 
 app.include_router(router)
 private = APIRouter(dependencies=[Depends(user_scope)])
+
+
+def canonical_netease_ids(ids):
+    # A recording card has one canonical NetEase ID. Other releases need their
+    # own private card so a saved UUID never resolves to the wrong file.
+    return {r["original_id"]: str(r["id"]) for r in rows("""
+        SELECT s.original_id, coalesce(m.recording_id,s.id) AS id
+        FROM catalog.source_tracks s LEFT JOIN catalog.source_matches m
+          ON m.source_id=s.id AND m.status='confirmed'
+        WHERE s.provider='netease' AND s.original_id=ANY(%s)
+          AND NOT EXISTS (
+            SELECT 1 FROM catalog.source_matches other
+            JOIN catalog.source_tracks alt ON alt.id=other.source_id
+            WHERE other.recording_id=m.recording_id AND other.status='confirmed'
+              AND alt.provider='netease' AND alt.original_id ~ '^[0-9]+$'
+              AND alt.original_id < s.original_id
+          )""", ids)}
+
+
+@private.post("/api/library/platform-tracks", dependencies=[Depends(desktop)])
+def platform_tracks(payload: PlatformPage) -> list[Track]:
+    # Use the exact platform ID only. A title/artist match cannot establish playback rights.
+    if not payload.songs:
+        return []
+    songs = {s.external_id: s.model_dump(exclude_none=True) for s in payload.songs}
+    resolved = {}
+    if payload.provider == "netease":
+        if any(not s.external_id.isascii() or not s.external_id.isdecimal()
+               or s.external_id.startswith("0") or len(s.external_id) > 20 for s in payload.songs):
+            raise HTTPException(422, "无效的网易云歌曲编号")
+        resolved = canonical_netease_ids(list(songs))
+    # Preserve private source attributes even when playback resolves to a catalog UUID.
+    result = rows("""
+            INSERT INTO accounts.platform_tracks(user_id,provider,external_id,title,artist,album,duration_ms,cover_url,metadata)
+            SELECT %s,%s,s.* FROM jsonb_to_recordset(%s) AS s(
+                external_id text,title text,artist text,album text,duration_ms integer,cover_url text,metadata jsonb)
+            ORDER BY external_id
+            ON CONFLICT(user_id,provider,external_id) DO UPDATE
+            SET title=excluded.title,artist=excluded.artist,album=excluded.album,duration_ms=excluded.duration_ms,
+                cover_url=coalesce(excluded.cover_url,platform_tracks.cover_url),
+                metadata=coalesce(platform_tracks.metadata,'{}') || coalesce(excluded.metadata,'{}')
+            RETURNING id,external_id""", owner.get(), payload.provider, Jsonb(list(songs.values())))
+    for row in result:
+        resolved.setdefault(row["external_id"], str(row["id"]))
+    return validated_tracks([resolved[s.external_id] for s in payload.songs])
+
+
+class ListSummary(BaseModel):
+    id: str = Field(pattern=r"^[0-9]{1,20}$")
+    name: str = Field(min_length=1, max_length=500)
+    version: str = Field(default="", max_length=100)
+    owned: bool
+    editable: bool = False
+    liked_list: bool = False
+    count: int | None = Field(None, ge=0, le=2147483647)
+    cover: str | None = Field(None, max_length=1024, pattern=r"^https://[\w-]+\.music\.126\.net/[^?#]*$")
+
+
+class ListIndex(BaseModel):
+    account: str = Field(pattern=r"^[0-9]{1,20}$")
+    lists: list[ListSummary] = Field(max_length=50000)
+    invalidate: str = Field("", pattern=r"^(?:[0-9]{1,20}|[*])?$")
+
+
+class ListSnapshot(BaseModel):
+    tags: PlatformLabels | None = None
+    account: str = Field(pattern=r"^[0-9]{1,20}$")
+    id: str = Field(pattern=r"^[0-9]{1,20}$")
+    version: str = Field(max_length=100)
+    track_ids: list[UUID] = Field(max_length=50000)
+
+
+@private.get("/api/library/netease")
+def cloud_lists(account: str = Query(pattern=r"^[0-9]{1,20}$")):
+    check_account(account)
+    lists = rows("""SELECT remote_id AS id,name,version,owned,editable,liked_list,track_count AS count,cover
+                   FROM accounts.netease_lists WHERE user_id=%s AND account=%s AND active
+                   ORDER BY ordinal, updated_at DESC""", owner.get(), account)
+    return [{**item, "cover": covers.register(item["cover"])} for item in lists]
+
+
+@private.get("/api/library/netease/{list_id}")
+def cloud_snapshot(list_id: str, account: str = Query(pattern=r"^[0-9]{1,20}$")):
+    check_account(account)
+    result = rows("""SELECT snapshot_version AS version,track_ids,tags FROM accounts.netease_lists
+                     WHERE user_id=%s AND account=%s AND remote_id=%s AND active
+                     AND snapshot_version IS NOT NULL""", owner.get(), account, list_id)
+    return result[0] if result else None
+
+
+@private.put("/api/library/netease/index", dependencies=[Depends(desktop)])
+def reconcile_lists(index: ListIndex):
+    check_account(index.account)
+    # A complete directory refresh never replaces a previously downloaded track list.
+    data = [{**item.model_dump(), "ordinal": n} for n, item in enumerate(index.lists)]
+    ids = [item.id for item in index.lists]
+    if len(set(ids)) != len(ids):
+        raise HTTPException(422, "歌单编号重复")
+    with database() as db:
+        db.execute("""UPDATE accounts.netease_lists SET active=false
+                      WHERE user_id=%s AND account=%s AND active AND NOT (remote_id=ANY(%s::text[]))""",
+                   (owner.get(), index.account, ids))
+        db.execute("""INSERT INTO accounts.netease_lists AS old
+                      (user_id,account,remote_id,name,version,owned,editable,liked_list,track_ids,cover,track_count,ordinal)
+                      SELECT %s,%s,id,name,version,owned,owned AND editable AND NOT liked_list,owned AND liked_list,'{}',cover,count,ordinal
+                      FROM jsonb_to_recordset(%s) AS items(id text,name text,version text,owned boolean,
+                          editable boolean,liked_list boolean,cover text,count integer,ordinal integer)
+                      ON CONFLICT(user_id,account,remote_id) DO UPDATE SET
+                      active=true,name=excluded.name,version=excluded.version,owned=excluded.owned,
+                      editable=excluded.editable,liked_list=excluded.liked_list,cover=excluded.cover,track_count=excluded.track_count,
+                      ordinal=excluded.ordinal,snapshot_version=CASE
+                          WHEN %s IN ('*',old.remote_id) AND old.snapshot_version IS NOT NULL THEN ''
+                          ELSE old.snapshot_version END""", (owner.get(), index.account, Jsonb(data), index.invalidate))
+    return cloud_lists(index.account)
+
+
+@private.put("/api/library/netease", dependencies=[Depends(desktop)])
+def store_cloud_list(item: ListSnapshot):
+    check_account(item.account)
+    tracks = validated_tracks(list(map(str, item.track_ids)))
+    if any(not t.netease_id for t in tracks):
+        raise HTTPException(409, "歌单中存在非网易云曲目")
+    updated = rows("""UPDATE accounts.netease_lists SET track_ids=%s::uuid[],tags=%s,snapshot_version=version,updated_at=now()
+                      WHERE user_id=%s AND account=%s AND remote_id=%s AND version=%s AND active
+                      AND (track_count IS NULL OR track_count=%s) RETURNING remote_id""",
+                   item.track_ids, item.tags, owner.get(), item.account, item.id, item.version, len(tracks))
+    if not updated:
+        raise HTTPException(409, "歌单目录已变化或歌曲不完整，请刷新后重试")
+    return {"count": len(tracks)}
+
+
+@private.post("/api/library/resolve")
+def resolve_tracks(payload: QueuePayload) -> list[Track]:
+    return fetch_tracks(ids=payload.track_ids)
 
 
 @private.get("/api/tracks", response_model=list[Track])
@@ -204,16 +336,6 @@ def track(track_id: str) -> Track:
 @private.get("/api/tracks/{track_id}/metadata")
 def track_metadata(track_id: UUID) -> metadata.MusicInfo:
     return metadata.lookup("recording", track_id)
-
-
-@private.get("/api/recommendations", response_model=list[Track])
-def recommendations(limit: int = Query(default=20, ge=1, le=100)) -> list[Track]:
-    return fetch_tracks(limit=limit, playable_only=True)
-
-
-@private.get("/api/home")
-def home() -> dict:
-    return {"recommendations": recommendations(20), "recent": recent(), "moods": [{"id": "focus", "name": "专注时刻"}, {"id": "evening", "name": "夜晚漫游"}, {"id": "energy", "name": "活力充电"}, {"id": "chill", "name": "轻松片刻"}]}
 
 
 @private.get("/api/search", response_model=list[Track])
@@ -245,48 +367,10 @@ def directory_detail(kind: Literal["artist", "album"], key: UUID) -> DirectoryDe
     return DirectoryDetail(item=item, info=metadata.lookup(kind, key), related=linked, tracks=songs)
 
 
-@private.get("/api/library/likes", response_model=list[Track])
-def likes() -> list[Track]:
-    return fetch_tracks(ids=[str(r["track_id"]) for r in rows(
-        "SELECT track_id FROM accounts.likes WHERE user_id=%s ORDER BY created_at DESC", owner.get())])
-
-
-@private.post("/api/library/likes/{track_id}", response_model=Track)
-def like(track_id: str) -> Track:
-    item = require_track(track_id)
-    rows("INSERT INTO accounts.likes(user_id,track_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
-         owner.get(), item.id)
-    return item.model_copy(update={"liked": True})
-
-
-@private.delete("/api/library/likes/{track_id}", response_model=Track)
-def unlike(track_id: str) -> Track:
-    item = require_track(track_id)
-    rows("DELETE FROM accounts.likes WHERE user_id=%s AND track_id=%s", owner.get(), item.id)
-    return item.model_copy(update={"liked": False})
-
-
-@private.get("/api/library/recent", response_model=list[Track])
-def recent() -> list[Track]:
-    return fetch_tracks(ids=[str(r["track_id"]) for r in rows(
-        "SELECT track_id FROM accounts.playback_events WHERE user_id=%s AND action='play' "
-        "GROUP BY track_id ORDER BY max(created_at) DESC LIMIT 20", owner.get())])
-
-
-@private.get("/api/library/local", response_model=list[Track])
-def local_library() -> list[Track]:
-    return []
-
-
-@private.get("/api/library/downloads", response_model=list[Track])
-def downloads() -> list[Track]:
-    return []
-
-
 @private.get("/api/playback/queue", response_model=list[Track])
 def queue() -> list[Track]:
     ids = rows("SELECT queue_ids FROM accounts.users WHERE id=%s", owner.get())[0]["queue_ids"]
-    return [t for t in fetch_tracks(ids=list(map(str, ids))) if t.playable]
+    return [t for t in fetch_tracks(ids=list(map(str, ids))) if t.netease_id]
 
 
 def validated_tracks(ids):
@@ -299,109 +383,10 @@ def validated_tracks(ids):
 @private.put("/api/playback/queue", response_model=list[Track])
 def update_queue(payload: QueuePayload) -> list[Track]:
     tracks = validated_tracks(payload.track_ids)
-    if any(not t.playable for t in tracks):
-        raise HTTPException(409, "队列中存在不可播放的歌曲")
+    if any(not t.netease_id for t in tracks):
+        raise HTTPException(409, "目前仅支持网易云歌曲入队")
     rows("UPDATE accounts.users SET queue_ids=%s::uuid[] WHERE id=%s", payload.track_ids, owner.get())
     return tracks
-
-
-@private.post("/api/playback/control")
-def control(command: Command, request: Request) -> dict:
-    desktop(request)
-    state = player.execute(command, owner.get())
-    if command.action in ("play", "pause", "resume", "seek") and state["status"] != "stopped":
-        record_event(PlaybackEvent(track_id=command.track_id, action=command.action,
-                                   position=state["position"]))
-    return state
-
-
-@private.post("/api/playback/events")
-def playback_event(payload: PlaybackEvent) -> dict:
-    require_track(payload.track_id)
-    return record_event(payload)
-
-
-def record_event(payload: PlaybackEvent) -> dict:
-    return rows("INSERT INTO accounts.playback_events(user_id,track_id,action,position) "
-                "VALUES (%s,%s,%s,%s) RETURNING id,track_id,action,position,created_at",
-                owner.get(), payload.track_id, payload.action, payload.position)[0]
-
-
-FIELDS = "id,name,description,is_public,track_ids,created_at"
-
-
-def owned_playlist(result):
-    if not result:
-        raise HTTPException(404, "歌单不存在")
-    return result[0]
-
-
-@private.get("/api/playlists")
-def playlists() -> list[dict]:
-    return rows(f"SELECT {FIELDS} FROM accounts.playlists WHERE user_id=%s ORDER BY created_at", owner.get())
-
-
-@private.post("/api/playlists", status_code=201)
-def create_playlist(payload: PlaylistCreate) -> dict:
-    return import_playlist(PlaylistImport(**payload.model_dump()))
-
-
-@private.post("/api/playlists/import", status_code=201)
-def import_playlist(payload: PlaylistImport) -> dict:
-    ids = list(dict.fromkeys(t.id for t in validated_tracks(payload.track_ids)))
-    return rows("INSERT INTO accounts.playlists(user_id,name,description,is_public,track_ids) "
-                f"VALUES (%s,%s,%s,%s,%s::uuid[]) RETURNING {FIELDS}",
-                owner.get(), payload.name, payload.description, payload.is_public, ids)[0]
-
-
-def with_tracks(item):
-    return {**item, "tracks": fetch_tracks(ids=list(map(str, item["track_ids"])))}
-
-
-def get_playlist(playlist_id):
-    return owned_playlist(rows(f"SELECT {FIELDS} FROM accounts.playlists WHERE user_id=%s AND id=%s",
-                               owner.get(), playlist_id))
-
-
-@private.get("/api/playlists/{playlist_id}")
-def playlist(playlist_id: UUID) -> dict:
-    return with_tracks(get_playlist(playlist_id))
-
-
-@private.patch("/api/playlists/{playlist_id}")
-def update_playlist(playlist_id: UUID, payload: PlaylistUpdate) -> dict:
-    return owned_playlist(rows("UPDATE accounts.playlists SET name=coalesce(%s,name),"
-        "description=coalesce(%s,description),is_public=coalesce(%s,is_public) "
-        f"WHERE user_id=%s AND id=%s RETURNING {FIELDS}",
-        payload.name, payload.description, payload.is_public, owner.get(), playlist_id))
-
-
-@private.delete("/api/playlists/{playlist_id}", status_code=204)
-def delete_playlist(playlist_id: UUID) -> None:
-    owned_playlist(rows("DELETE FROM accounts.playlists WHERE user_id=%s AND id=%s RETURNING id",
-                        owner.get(), playlist_id))
-
-
-@private.get("/api/playlists/{playlist_id}/export")
-def export_playlist(playlist_id: UUID) -> dict:
-    item = get_playlist(playlist_id)
-    return {**item, "tracks": item["track_ids"]}
-
-
-@private.post("/api/playlists/{playlist_id}/tracks/{track_id}")
-def add_to_playlist(playlist_id: UUID, track_id: UUID) -> dict:
-    require_track(str(track_id))
-    return with_tracks(owned_playlist(rows(
-        "UPDATE accounts.playlists SET track_ids=CASE WHEN %s=ANY(track_ids) THEN track_ids "
-        f"ELSE array_append(track_ids,%s) END WHERE user_id=%s AND id=%s RETURNING {FIELDS}",
-        track_id, track_id, owner.get(), playlist_id)))
-
-
-@private.delete("/api/playlists/{playlist_id}/tracks/{track_id}")
-def remove_from_playlist(playlist_id: UUID, track_id: UUID) -> dict:
-    return with_tracks(owned_playlist(rows(
-        "UPDATE accounts.playlists SET track_ids=array_remove(track_ids,%s) "
-        f"WHERE user_id=%s AND id=%s RETURNING {FIELDS}", track_id, owner.get(), playlist_id)))
 
 
 @private.get("/api/tracks/{track_id}/comments")
@@ -439,6 +424,144 @@ def report_comment(comment_id: str) -> dict:
     return {"status": "received", "comment_id": comment_id}
 
 
+def playlist_snapshot(list_id: str, version: str):
+    found = rows("""SELECT track_ids,version,snapshot_version,track_count,tags,updated_at FROM accounts.netease_lists
+                    WHERE user_id=%s AND account=%s AND remote_id=%s AND active""",
+                 owner.get(), netease_uid.get(), list_id)
+    if not found:
+        raise HTTPException(404, "歌单不可用，请刷新歌单目录")
+    item = found[0]
+    ids = list(map(str, item["track_ids"]))
+    if (item["version"] != version or item["snapshot_version"] != version
+            or item["track_count"] not in (None, len(ids))):
+        raise HTTPException(409, "歌单尚未加载完成或已更新，请刷新曲目后重试")
+    if not ids:
+        raise HTTPException(409, "歌单暂无歌曲")
+    return ids, item
+
+
+def playlist_tracks(list_id: str, version: str):
+    ids, item = playlist_snapshot(list_id, version)
+    return validated_tracks(ids), item
+
+
+class WikiEntry(BaseModel):
+    id: PlatformId
+    language: str | None = Field(None, max_length=100)
+    genres: PlatformLabels
+    mood: PlatformLabels | None = None
+
+
+@private.get("/api/ai/playlists/{list_id}/wiki", dependencies=[Depends(desktop)])
+def wiki_plan(list_id: str, version: str = Query(max_length=100)):
+    tracks, _ = playlist_tracks(list_id, version)
+    job = tag_jobs.latest(owner.get(), netease_uid.get(), list_id, version)
+    # Updating evidence would invalidate the revisions of a running model job.
+    if job and job["state"] == "running":
+        return {"ids": [], "running": True}
+    ids = list(dict.fromkeys(t.netease_id for t in tracks))
+    cached = {r["external_id"] for r in rows("""SELECT external_id FROM accounts.platform_tracks
+        WHERE user_id=%s AND provider='netease' AND external_id=ANY(%s) AND metadata ? 'wiki'""",
+                                            owner.get(), ids)}
+    return {"ids": sorted(ids, key=cached.__contains__), "running": False}
+
+
+@private.put("/api/ai/playlists/{list_id}/wiki", dependencies=[Depends(desktop)])
+def save_wiki(list_id: str, payload: Annotated[list[WikiEntry], Field(max_length=20)],
+              version: str = Query(max_length=100)):
+    ids, _ = playlist_snapshot(list_id, version)
+    requested = {entry.id for entry in payload}
+    if len(requested) != len(payload):
+        raise HTTPException(409, "百科条目重复")
+    # Most snapshots use private track UUIDs. Avoid rebuilding thousands of
+    # display cards for each batch. Catalog-backed UUIDs need canonical resolution.
+    direct = rows("""SELECT external_id FROM accounts.platform_tracks
+        WHERE user_id=%s AND provider='netease' AND external_id=ANY(%s) AND id=ANY(%s::uuid[])""",
+                  owner.get(), list(requested), ids)
+    if len(direct) != len(requested):
+        allowed = {t.netease_id for t in validated_tracks(ids)}
+        if not requested.issubset(allowed):
+            raise HTTPException(409, "百科条目不属于当前歌单")
+    return store_wiki(payload)
+
+
+def store_wiki(payload):
+    entries = [{k: v for k, v in e.model_dump().items() if v} for e in payload]
+    saved = rows("""UPDATE accounts.platform_tracks p
+        SET metadata=coalesce(p.metadata,'{}') || jsonb_build_object('wiki',
+            coalesce(p.metadata->'wiki','{}') || (e.value-'id'))
+        FROM jsonb_array_elements(%s) e WHERE p.user_id=%s AND provider='netease'
+        AND p.external_id=e.value->>'id' RETURNING p.external_id""", Jsonb(entries), owner.get())
+    return {"count": len(saved)}
+
+
+@private.get("/api/ai/recommendations", dependencies=[Depends(desktop)])
+def recommendation_settings():
+    config = recommendations.model.settings()
+    return {"configured": bool(config.url), "provider": config.provider or "", "name": config.model,
+            "notice": config.notice}
+
+
+@private.post("/api/ai/recommendations/plan", dependencies=[Depends(desktop)])
+async def recommendation_plan(query: recommendations.Query):
+    intent, online, notice = await recommendations.interpret(query, recommendations.model.settings())
+    pool = await run_in_threadpool(recommendations.plan, owner.get(), query, intent)
+    return {**pool, "intent": intent, "online": online, "notice": notice}
+
+
+@private.put("/api/ai/recommendations/wiki", dependencies=[Depends(desktop)])
+def recommendation_wiki(payload: Annotated[list[WikiEntry], Field(max_length=recommendations.LOOKUPS)]):
+    ids = {item.id for item in payload}
+    owned = rows("""SELECT external_id FROM accounts.platform_tracks
+        WHERE user_id=%s AND provider='netease' AND external_id=ANY(%s::text[])""", owner.get(), list(ids))
+    if len(owned) != len(payload):
+        raise HTTPException(409, "百科条目重复或不属于当前曲库")
+    return store_wiki(payload)
+
+
+@private.post("/api/ai/recommendations", dependencies=[Depends(desktop)])
+async def recommend_songs(query: recommendations.Selection):
+    result = await recommendations.recommend(owner.get(), query)
+    picks = result["picks"]
+    if picks:
+        canonical = await run_in_threadpool(canonical_netease_ids, [p["netease_id"] for p in picks])
+        ids = [canonical.get(p["netease_id"], p["id"]) for p in picks]
+        tracks = await run_in_threadpool(validated_tracks, ids)
+        for pick, track in zip(picks, tracks, strict=True):
+            del pick["id"], pick["netease_id"]
+            pick["track"] = track
+    return result
+
+
+@private.get("/api/ai/queue", dependencies=[Depends(desktop)])
+def queue_status():
+    return tag_jobs.queue_status()
+
+
+@private.get("/api/ai/playlists/{list_id}/job", dependencies=[Depends(desktop)])
+def job_status(list_id: str, version: str = Query(max_length=100)):
+    return tag_jobs.latest(owner.get(), netease_uid.get(), list_id, version)
+
+
+@private.post("/api/ai/playlists/{list_id}/job", dependencies=[Depends(desktop)])
+def change_job(list_id: str, command: tag_jobs.Command, version: str = Query(max_length=100)):
+    tracks, item = playlist_tracks(list_id, version)
+    tag_jobs.control(owner.get(), netease_uid.get(), list_id, version,
+                     [t.netease_id for t in tracks], command, item["updated_at"])
+    return job_status(list_id, version)
+
+
+@private.post("/api/ai/playlists/{list_id}/chat", dependencies=[Depends(desktop)])
+async def playlist_chat(list_id: str, question: playlist_agent.Question,
+                        version: str = Query(max_length=100)):
+    tracks, item = await run_in_threadpool(playlist_tracks, list_id, version)
+    result = await playlist_agent.analyze(tracks, str(owner.get()), question, item["tags"])
+    await run_in_threadpool(music_portrait.record, owner.get(), netease_uid.get(), list_id, version,
+                            item["updated_at"], [t.netease_id for t in tracks])
+    result["job"] = await run_in_threadpool(job_status, list_id, version)
+    return result
+
+
 @private.post("/api/ai/chat")
 def ai_chat(payload: ChatRequest) -> dict:
     text = payload.message.casefold()
@@ -454,25 +577,13 @@ def ai_chat(payload: ChatRequest) -> dict:
 
 @private.get("/api/profile")
 def profile() -> dict:
-    return rows("SELECT id,display_name,bio,avatar_url FROM accounts.users WHERE id=%s", owner.get())[0]
+    return {**rows("SELECT id,display_name,bio,avatar_url FROM accounts.users WHERE id=%s", owner.get())[0],
+            "netease_id": netease_uid.get()}
 
 
-@private.get("/api/profile/stats")
-def profile_stats() -> dict:
-    user = owner.get()
-    return rows("""SELECT (SELECT count(*) FROM accounts.likes WHERE user_id=%s) AS liked_tracks,
-        (SELECT count(*) FROM accounts.playlists WHERE user_id=%s) AS playlists,
-        count(*) FILTER (WHERE action='play') AS plays,
-        floor(coalesce(sum(position) FILTER (WHERE action='complete'),0)/60) AS minutes_listened
-        FROM accounts.playback_events WHERE user_id=%s""", user, user, user)[0]
-
-
-@private.patch("/api/profile")
-def update_profile(payload: ProfileUpdate) -> dict:
-    rows("UPDATE accounts.users SET display_name=coalesce(%s,display_name),bio=coalesce(%s,bio),"
-         "avatar_url=coalesce(%s,avatar_url) WHERE id=%s",
-         payload.display_name, payload.bio, payload.avatar_url, owner.get())
-    return profile()
+@private.get("/api/profile/music", dependencies=[Depends(desktop)])
+def music_profile():
+    return music_portrait.read(owner.get(), netease_uid.get())
 
 
 @private.get("/api/settings")
@@ -490,18 +601,20 @@ def update_settings(payload: SettingsUpdate) -> dict:
 @private.get("/api/account/export")
 def export_account() -> dict:
     user = owner.get()
-    return {"profile": profile(), "settings": settings(), "playlists": playlists(),
-            "liked_track_ids": [r["track_id"] for r in rows(
-                "SELECT track_id FROM accounts.likes WHERE user_id=%s", user)],
-            "queue": rows("SELECT queue_ids FROM accounts.users WHERE id=%s", user)[0]["queue_ids"],
-            "events": rows("SELECT id,track_id,action,position,created_at FROM accounts.playback_events "
-                           "WHERE user_id=%s ORDER BY created_at", user)}
+    return {"profile": profile(), "settings": settings(),
+            "netease_lists": rows("SELECT account,remote_id,name,version,snapshot_version,track_count,owned,editable,liked_list,track_ids,tags,analysis_ids "
+                                  "FROM accounts.netease_lists WHERE user_id=%s", user),
+            "song_profiles": rows("SELECT provider,external_id,local_tags,model_tags,state,updated_at "
+                                  "FROM accounts.song_profiles WHERE user_id=%s", user),
+            "platform_tracks": rows("SELECT id,provider,external_id,title,artist,album,duration_ms,cover_url,metadata "
+                                    "FROM accounts.platform_tracks WHERE user_id=%s", user),
+            "queue": rows("SELECT queue_ids FROM accounts.users WHERE id=%s", user)[0]["queue_ids"]}
 
 
 @private.delete("/api/account/data")
 def delete_account_data() -> dict:
     with database() as db:
-        for table in ("likes", "playlists", "playback_events"):
+        for table in ("playback_events", "netease_lists", "platform_tracks", "song_profiles"):
             db.execute(f"DELETE FROM accounts.{table} WHERE user_id=%s", (owner.get(),))
         db.execute("UPDATE accounts.users SET queue_ids='{}' WHERE id=%s", (owner.get(),))
     for values in personal_comments():
@@ -509,5 +622,18 @@ def delete_account_data() -> dict:
     return {"status": "deleted"}
 
 
-private.include_router(lyrics.router)
+class LyricsInput(BaseModel):
+    lrc: str = Field(default="", max_length=500000)
+    tlyric: str = Field(default="", max_length=500000)
+    romalrc: str = Field(default="", max_length=500000)
+
+
+@private.post("/api/lyrics/parse", dependencies=[Depends(desktop)])
+def parse_lyrics(data: LyricsInput):
+    try:
+        return {"lines": lyrics.extract(data.model_dump())}
+    except ValueError:
+        raise HTTPException(422, "歌词格式无效") from None
+
+
 app.include_router(private)

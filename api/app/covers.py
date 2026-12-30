@@ -55,7 +55,7 @@ def urls(primary, fallback):
 def allowed(url):
     host = url.host
     return (url.scheme == "https" and url.port in (None, 443) and not url.userinfo
-            and (host in {"coverartarchive.org", "archive.org"}
+            and (host in {"coverartarchive.org", "archive.org", "y.gtimg.cn", "imge.kugou.com", "imgessl.kugou.com"}
                  or host.endswith((".archive.org", ".music.126.net"))))
 
 

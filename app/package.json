@@ -10,14 +10,26 @@
     "dev:web": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test electron/*.test.cjs",
     "preview": "vite preview",
     "electron": "electron ."
   },
   "dependencies": {
+    "@neteasecloudmusicapienhanced/api": "4.41.1",
+    "@yakult-green-tea/qq-music-api": "3.3.9",
+    "kugoumusicapi": "https://codeload.github.com/MakcRe/KuGouMusicApi/tar.gz/refs/tags/v1.6.0",
     "lucide-react": "^0.468.0",
-    "qrcode.react": "^4.2.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
+  },
+  "overrides": {
+    "@neteasecloudmusicapienhanced/api": {
+      "basic-ftp": "6.2.8",
+      "parse5": "8.1.1"
+    },
+    "@yakult-green-tea/qq-music-api": {
+      "koa": "3.3.1"
+    }
   },
   "devDependencies": {
     "@types/react": "^19.0.2",
